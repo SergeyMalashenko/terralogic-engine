@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 from terralogic_engine.reporting.context import build_report_context
 from terralogic_engine.reporting.models import (
@@ -69,17 +69,25 @@ _HOUSING_CODE_PREFIXES = ("1", "2")
 _NUMBER_RE = re.compile(r"\d[\d ]*(?:[.,]\d+)?")
 
 
-def _is_housing_use(code: str | None) -> bool:
+def _is_housing_use(code: str | None, *, card_source: bool = False) -> bool:
     """Коды групп 1.* (садоводство/огородничество) и 2.* (жильё), а также
     «13.2*» — ведение садоводства со звёздочкой: в ПЗЗ Московской области
-    сноска «*» у этого кода разрешает возведение одного жилого дома."""
+    сноска «*» у этого кода разрешает возведение одного жилого дома.
+
+    Для карточек РГИС (card_source=True) сноска «*» документа в плоский
+    перечень не переносится, поэтому «13.2»/«1.5» без звёздочки включаются:
+    нюанс остаётся на подтверждении первичным документом, а ложный стоп
+    садоводческой зоны хуже пометки о неполноте параметров.
+    """
     if not code:
         return False
     stripped = code.lstrip()
     if stripped.rstrip().endswith("*") and stripped.rstrip("* ").startswith("13.2"):
         return True
     head = stripped.split(".", 1)[0].rstrip("*")
-    return head in _HOUSING_CODE_PREFIXES
+    if head in _HOUSING_CODE_PREFIXES:
+        return True
+    return card_source and stripped.rstrip("* ") in ("13.2", "1.5")
 
 
 def _normalize_zone_code(code: str | None) -> str:
@@ -139,7 +147,12 @@ def _zone_code_head(
     return head or None
 
 
-def _housing_uses(items: list) -> list[QuickZoneUse]:
+def _housing_uses(
+    items: list,
+    kind: Literal["main", "aux", "conditional"] | None = None,
+    *,
+    card_source: bool = False,
+) -> list[QuickZoneUse]:
     """Жилищные строки ВРИ без дублей (одна строка встречается в
     пересекающихся таблицах документа)."""
     housing = [
@@ -149,10 +162,12 @@ def _housing_uses(items: list) -> list[QuickZoneUse]:
             area_min=item.area_min,
             area_max=item.area_max,
             building_percentage=item.building_percentage,
+            max_floors=getattr(item, "max_floors", None),
             margin=item.margin,
+            kind=kind,
         )
         for item in items
-        if _is_housing_use(item.code)
+        if _is_housing_use(item.code, card_source=card_source)
     ]
     seen: set[tuple[str | None, str | None]] = set()
     unique: list[QuickZoneUse] = []
@@ -201,7 +216,7 @@ def _card_zone_regulations(
         doc_version_date=pzz.version_date if pzz is not None else None,
         source="rgis_card",
         total_uses=len(card_zone.permitted_uses),
-        housing_uses=_housing_uses(list(card_zone.permitted_uses)),
+        housing_uses=_housing_uses(list(card_zone.permitted_uses), card_source=True),
     )
 
 
@@ -214,6 +229,9 @@ def _zone_card_regulations(
 
     Параметров (площадь/отступы) в карточке зоны нет — только перечень ВРИ;
     используется, когда карточка участка (parcel_usage) перечня не содержит.
+    Скорингу передаются все три вида разрешения: основные, условно
+    разрешённые и вспомогательные (раньше терялись — зона с жильём только
+    в условно разрешённых ошибочно уходила в стоп).
     """
     cards = base.urban_planning.pzz_zone_cards
     if not cards:
@@ -230,9 +248,28 @@ def _zone_card_regulations(
         )
     elif len(cards) == 1:
         match = cards[0]
-    if match is None or not match.usages_main:
+    if match is None or not (
+        match.usages_main or match.usages_aux or match.usages_conditional
+    ):
         return None
     pzz = documents.pzz if documents is not None else None
+    # Приоритет вида: основной > условно разрешённый > вспомогательный —
+    # дедупликация внутри _housing_uses сохраняет первое вхождение.
+    housing = (
+        _housing_uses(list(match.usages_main), kind="main", card_source=True)
+        + _housing_uses(
+            list(match.usages_conditional), kind="conditional", card_source=True
+        )
+        + _housing_uses(list(match.usages_aux), kind="aux", card_source=True)
+    )
+    seen: set[tuple[str | None, str | None]] = set()
+    unique: list[QuickZoneUse] = []
+    for use in housing:
+        key = (use.code, use.name)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(use)
     return QuickZoneRegulations(
         zone_code=match.zone_code or "",
         zone_name=match.zone_name,
@@ -245,7 +282,7 @@ def _zone_card_regulations(
             + len(match.usages_aux)
             + len(match.usages_conditional)
         ),
-        housing_uses=_housing_uses(list(match.usages_main)),
+        housing_uses=unique,
     )
 
 

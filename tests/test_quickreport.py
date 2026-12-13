@@ -1458,10 +1458,125 @@ def test_zone_regulations_zone_card_fallback(rules, guidance):
     assert regulations.zone_description == "Зона Ж-2.2 установлена для жилых районов."
     assert regulations.total_uses == 3
     assert [use.code for use in regulations.housing_uses] == ["2.1"]
+    assert regulations.housing_uses[0].kind == "main"
 
     markdown = render_quickreport(quick, today=date(2026, 10, 7))
     assert "Зона Ж-2.2" in markdown
     assert "2.1 Для индивидуального жилищного строительства" in markdown
+
+
+def test_zone_card_conditional_only_housing_not_a_stop(rules, guidance):
+    """Жильё только в условно разрешённых видах карточки зоны — не стоп:
+    ранее в скоринг передавался лишь usages_main, и такая зона ошибочно
+    уходила в «не соответствует цели»."""
+    base = _base_context()
+    base.urban_planning.pzz_zone_cards = [
+        PzzZoneCardReportContext(
+            feature_id="zc-1",
+            zone_code="Ж-2",
+            zone_name="Зона застройки ИЖС",
+            usages_main=[PermittedUseReportContext(code="4.2", name="Торговля")],
+            usages_conditional=[
+                PermittedUseReportContext(
+                    code="2.1", name="Для индивидуального жилищного строительства"
+                ),
+            ],
+        )
+    ]
+    quick = build_quick_context_from_report(
+        base, rules=rules, guidance=guidance, configuration=_CONFIG_OK
+    )
+
+    regulations = quick.zone_regulations
+    assert regulations is not None
+    assert [use.code for use in regulations.housing_uses] == ["2.1"]
+    assert regulations.housing_uses[0].kind == "conditional"
+    assert quick.verdict.status_key != "stop"
+    assert quick.verdict.score is not None
+
+    markdown = render_quickreport(quick, today=date(2026, 10, 7))
+    assert "условно разрешённый вид" in markdown
+
+
+def test_zone_card_aux_only_housing_annotated(rules, guidance):
+    """Жильё только во вспомогательных видах — не стоп, строка помечается
+    вспомогательной."""
+    base = _base_context()
+    base.urban_planning.pzz_zone_cards = [
+        PzzZoneCardReportContext(
+            feature_id="zc-1",
+            zone_code="Ж-2",
+            zone_name="Зона застройки ИЖС",
+            usages_main=[PermittedUseReportContext(code="4.2", name="Торговля")],
+            usages_aux=[
+                PermittedUseReportContext(
+                    code="13.2", name="Ведение садоводства"
+                ),
+            ],
+        )
+    ]
+    quick = build_quick_context_from_report(
+        base, rules=rules, guidance=guidance, configuration=_CONFIG_OK
+    )
+
+    regulations = quick.zone_regulations
+    assert regulations is not None
+    assert [use.code for use in regulations.housing_uses] == ["13.2"]
+    assert regulations.housing_uses[0].kind == "aux"
+    assert quick.verdict.status_key != "stop"
+
+    markdown = render_quickreport(quick, today=date(2026, 10, 7))
+    assert "вспомогательный вид" in markdown
+
+
+def test_zone_card_kind_dedupe_prefers_main(rules, guidance):
+    """Один код в main и conditional: остаётся основная запись."""
+    base = _base_context()
+    base.urban_planning.pzz_zone_cards = [
+        PzzZoneCardReportContext(
+            feature_id="zc-1",
+            zone_code="Ж-2",
+            usages_main=[
+                PermittedUseReportContext(
+                    code="2.1", name="Для индивидуального жилищного строительства"
+                ),
+            ],
+            usages_conditional=[
+                PermittedUseReportContext(
+                    code="2.1", name="Для индивидуального жилищного строительства"
+                ),
+            ],
+        )
+    ]
+    quick = build_quick_context_from_report(base, rules=rules, guidance=guidance)
+
+    regulations = quick.zone_regulations
+    assert regulations is not None
+    assert [use.code for use in regulations.housing_uses] == ["2.1"]
+    assert regulations.housing_uses[0].kind == "main"
+
+
+def test_zone_use_line_renders_max_floors(rules, guidance):
+    """Предельная этажность из документа ПЗЗ выводится в строке ВРИ."""
+    base = _with_pzz(_base_context())
+    base.documents.pzz.zones[0].items[0] = _vri_item(
+        "2.1*",
+        "Для индивидуального жилищного строительства",
+        area_min=500,
+        area_max=500000,
+        building_percentage="25%",
+        max_floors=2,
+        margin=3,
+    )
+    quick = build_quick_context_from_report(
+        base, rules=rules, guidance=guidance, configuration=_CONFIG_OK
+    )
+
+    use = quick.zone_regulations.housing_uses[0]
+    assert use.max_floors == 2
+    markdown = render_quickreport(quick, today=date(2026, 10, 7))
+    assert "до 2 эт." in markdown
+    assert "застройка до 25%" in markdown
 
 
 def test_zone_regulations_zone_card_mismatch_not_substituted(rules, guidance):

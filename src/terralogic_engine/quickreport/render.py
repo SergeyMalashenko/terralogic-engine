@@ -188,6 +188,10 @@ def _format_limit_value(value: object) -> str | None:
 
 def _zone_use_line(use: QuickZoneUse) -> str:
     head = " ".join(part for part in (use.code, use.name) if part)
+    if use.kind == "conditional":
+        head += " (условно разрешённый вид)"
+    elif use.kind == "aux":
+        head += " (вспомогательный вид)"
     limits: list[str] = []
     area_min = _format_limit_value(use.area_min)
     area_max = _format_limit_value(use.area_max)
@@ -197,6 +201,9 @@ def _zone_use_line(use: QuickZoneUse) -> str:
         limits.append(f"участок от {area_min} м²")
     elif area_max:
         limits.append(f"участок до {area_max} м²")
+    max_floors = _format_limit_value(use.max_floors)
+    if max_floors:
+        limits.append(f"до {max_floors} эт.")
     if use.building_percentage:
         limits.append(f"застройка до {_cell(str(use.building_percentage))}")
     margin = _format_limit_value(use.margin)

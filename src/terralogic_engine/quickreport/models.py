@@ -79,7 +79,12 @@ class QuickZoneUse(BaseModel):
     area_min: int | float | str | None = None
     area_max: int | float | str | None = None
     building_percentage: int | float | str | None = None
+    max_floors: int | float | str | None = None
     margin: int | float | str | None = None
+    # Вид разрешения по карточке зоны РГИС (слой 379): основной /
+    # вспомогательный / условно разрешённый. None — вид не установлен
+    # (таблица документа ПЗЗ, карточка участка).
+    kind: Literal["main", "aux", "conditional"] | None = None
 
 
 class QuickZoneRegulations(BaseModel):
