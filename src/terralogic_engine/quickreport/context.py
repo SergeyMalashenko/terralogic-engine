@@ -1491,7 +1491,13 @@ def _protocol(
         u_total=verdict_result.u,
         area=area_info,
         geometry=(
-            QuickProtocolGeometry(c=configuration.c, detail=configuration.detail)
+            QuickProtocolGeometry(
+                c=configuration.c,
+                detail=configuration.detail,
+                buildable_area_m2=configuration.buildable_area_m2,
+                buildable_share=configuration.buildable_share,
+                buildable_parts=configuration.buildable_parts,
+            )
             if configuration is not None
             else None
         ),
@@ -1856,8 +1862,14 @@ def _configuration_from_store(
     rules: ScoringRules,
     regulations: QuickZoneRegulations | None,
     warnings: list[str],
+    catalog: ZouitCatalog | None = None,
 ) -> ConfigurationOutcome | None:
-    """Геометрическая проверка п. 4.4: контур участка + применимые отступы."""
+    """Геометрическая проверка п. 4.4: контур участка + применимые отступы.
+
+    Методика 6.4: из области размещения дополнительно вычитаются зоны
+    с запретом строительства (rules.construction_blocking_factors) —
+    спецфакторы каталога ст. 105 ЗК РФ, пересекающие участок.
+    """
     if regulations is None:
         return None
     prefixes = _target_use_prefixes(base.parcel)
@@ -1898,6 +1910,7 @@ def _configuration_from_store(
     geometry: dict[str, Any] | None = aoi.parcel_geometry
     if not geometry:
         return None
+    blocking = _blocking_geometries(store, base, rules, catalog, receipt, warnings)
     return evaluate_configuration(
         geometry,
         margin,
@@ -1909,7 +1922,61 @@ def _configuration_from_store(
         fine_grid_step_m=rules.config_fine_grid_step_m,
         tight_c=int(rules.config_tight_deduction),
         no_fit_c=int(rules.config_nofit_deduction),
+        blocking=blocking,
     )
+
+
+def _blocking_geometries(
+    store: CaseStore,
+    base: ReportContext,
+    rules: ScoringRules,
+    catalog: ZouitCatalog | None,
+    receipt: Any,
+    warnings: list[str],
+) -> list[dict[str, Any]] | None:
+    """Геометрии пересекающих участок зон с запретом строительства (6.4).
+
+    Классификация — по каталогу ст. 105 ЗК РФ; блокирующими считаются
+    спецфакторы из rules.construction_blocking_factors. Сбой загрузки не
+    роняет проверку конфигурации: возвращается None (поведение 6.3).
+    """
+    if catalog is None or not rules.construction_blocking_factors:
+        return None
+    blocking_ids: set[str] = set()
+    for zone in base.zouit:
+        entry = catalog.classify(zone.zone_type, zone.name)
+        if entry is None or not entry.handling.startswith("special:"):
+            continue
+        factor_id = entry.handling.split(":", 1)[1]
+        if factor_id in rules.construction_blocking_factors:
+            blocking_ids.add(zone.feature_id)
+    if not blocking_ids:
+        return None
+    snapshot_ids = [
+        snapshot_id
+        for snapshot_id in (
+            getattr(receipt, "nspd_snapshot_id", None),
+            getattr(receipt, "rgis_snapshot_id", None),
+        )
+        if snapshot_id is not None
+    ]
+    geometries: list[dict[str, Any]] = []
+    try:
+        for snapshot_id in snapshot_ids:
+            for feature in store.load_features(
+                base.case_id,
+                snapshot_id=snapshot_id,
+                feature_classes=["restriction_zone"],
+            ):
+                if feature.id in blocking_ids and feature.geometry:
+                    geometries.append(feature.geometry)
+    except Exception:  # noqa: BLE001 — нет геометрий зон: проверка без вычитания
+        warnings.append(
+            "конфигурация: геометрии блокирующих зон не загружены, "
+            "проверка без их вычитания"
+        )
+        return None
+    return geometries or None
 
 
 def build_quick_context(
@@ -1923,10 +1990,11 @@ def build_quick_context(
 ) -> QuickReportContext:
     """Store-обёртка: контекст последнего (или явного) run кейса + проверка C."""
     rules = rules or load_scoring_rules()
+    catalog = catalog or load_zouit_catalog()
     base = build_report_context(store, case_id, collection_run_id=collection_run_id)
     warnings: list[str] = []
     configuration = _configuration_from_store(
-        store, base, rules, _zone_regulations(base), warnings
+        store, base, rules, _zone_regulations(base), warnings, catalog
     )
     context = build_quick_context_from_report(
         base,

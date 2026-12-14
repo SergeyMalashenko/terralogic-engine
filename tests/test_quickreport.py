@@ -72,7 +72,7 @@ def guidance():
 
 
 def test_package_assets_load_and_keys_are_consistent(rules, guidance):
-    assert rules.methodology_version == "6.3"
+    assert rules.methodology_version == "6.4"
     assert rules.base_score == 100
     assert rules.group_cap == 40
     assert sum(rules.comm_weights.values()) == rules.comm_max == 10
@@ -267,7 +267,7 @@ def test_build_quick_context_from_report(rules, guidance):
         _base_context(), rules=rules, guidance=guidance, configuration=_CONFIG_OK
     )
 
-    assert quick.methodology_version == "6.3"
+    assert quick.methodology_version == "6.4"
     # водоохранная 100% (25) + прибрежная 40% (10) = 35; U = 10; G = 0 → 55
     assert quick.verdict.score == 55
     assert quick.verdict.status_key == "attention"
@@ -539,7 +539,7 @@ def test_protocol_and_service_report(rules, guidance):
 
     markdown = render_service_report(quick, today=date(2026, 10, 7))
     assert markdown.startswith("# Сервисный отчёт скоринга — 50:11:0020310:49\n")
-    assert "Методика 6.3 · sha256 активов:" in markdown
+    assert "Методика 6.4 · sha256 активов:" in markdown
     assert "**Оценка = max(0; 100 − 35 (ограничения) − 10 (U) − 0 (G)) = 55/100**" in markdown
     assert "правило 3" in markdown
     # протокольная таблица зон хранит сырые наименования представителей
@@ -734,6 +734,70 @@ def test_evaluate_configuration_variants():
     assert _eval_config(_rectangle(26, 4), 3) == 10
 
 
+def _eval_config_blocking(
+    geometry: dict, margin: float, blocking: list[dict]
+) -> ConfigurationOutcome:
+    outcome = evaluate_configuration(
+        geometry,
+        margin,
+        source_crs="EPSG:32637",
+        metric_crs="EPSG:32637",
+        test_m=10,
+        control_m=12,
+        grid_step_m=1.0,
+        fine_grid_step_m=0.5,
+        tight_c=5,
+        no_fit_c=10,
+        blocking=blocking,
+    )
+    assert outcome is not None
+    return outcome
+
+
+def _polygon(coords: list[tuple[float, float]]) -> dict:
+    return {"type": "Polygon", "coordinates": [[*coords, coords[0]]]}
+
+
+def test_configuration_blocking_zone_splits_into_pockets():
+    """Запретная полоса посередине 40×20: два кармана по 15×20,
+    контрольный квадрат размещается, метрики свободной области заполнены."""
+    strip = _polygon([(15, -5), (25, -5), (25, 25), (15, 25)])
+    outcome = _eval_config_blocking(_rectangle(40, 20), 0, [strip])
+    assert outcome.c == 0
+    assert outcome.buildable_parts == 2
+    assert outcome.buildable_area_m2 == pytest.approx(600.0)
+    assert outcome.buildable_share == pytest.approx(0.75)
+    assert "карманов 2" in outcome.detail
+
+
+def test_configuration_blocking_zone_can_block_placement():
+    """16×16 с отступом 3 м: без зон — впритык (вариант выше); запрет на левую
+    половину — свободная полоса 5×10, пятно 10×10 не размещается."""
+    half = _polygon([(-5, -5), (8, -5), (8, 25), (-5, 25)])
+    outcome = _eval_config_blocking(_square(16), 3, [half])
+    assert outcome.c == 10
+    assert outcome.buildable_area_m2 == pytest.approx(50.0)
+    assert outcome.buildable_share == pytest.approx(50.0 / 256.0)
+
+
+def test_configuration_blocking_outside_parcel_keeps_area():
+    """Зона вне участка не меняет область размещения."""
+    far = _polygon([(200, 200), (260, 200), (260, 260), (200, 260)])
+    outcome = _eval_config_blocking(_square(100), 3, [far])
+    assert outcome.c == 0
+    assert outcome.buildable_area_m2 == pytest.approx(94.0 * 94.0)
+    assert outcome.buildable_parts == 1
+
+
+def test_configuration_blocking_covering_everything_gives_no_fit():
+    """Зона над всем участком: свободная область пуста."""
+    cover = _polygon([(-5, -5), (105, -5), (105, 105), (-5, 105)])
+    outcome = _eval_config_blocking(_square(100), 3, [cover])
+    assert outcome.c == 10
+    assert outcome.buildable_parts == 0
+    assert outcome.buildable_area_m2 == pytest.approx(0.0)
+
+
 def test_configuration_uses_goal_item_margin_when_use_row_empty(rules):
     """Строка ВРИ участка без параметров → отступы целевого вида зоны.
 
@@ -797,6 +861,67 @@ def test_configuration_uses_goal_item_margin_when_use_row_empty(rules):
     assert any("целевому виду" in warning for warning in warnings)
 
 
+def test_configuration_subtracts_blocking_zones(rules):
+    """6.4: водоохранная зона над всем участком вычитается из области
+    размещения — без неё 100×100 с отступом 3 м даёт C=0, с ней C=10."""
+    from types import SimpleNamespace
+
+    from terralogic_engine.domain.models import GeoFeature
+    from terralogic_engine.quickreport import load_zouit_catalog
+    from terralogic_engine.quickreport.context import (
+        _configuration_from_store,
+        _zone_regulations,
+    )
+
+    base = _with_pzz(_base_context())  # Ж-2, 2.1*: margin 3
+    blocking_zone_id = "f-Водоохранная зона р. Банка"  # есть в base.zouit
+    cover = _polygon([(-5, -5), (105, -5), (105, 105), (-5, 105)])
+
+    def _load_features(case_id, *, snapshot_id=None, feature_classes=None):
+        return [
+            GeoFeature(
+                id=blocking_zone_id,
+                case_id=case_id,
+                snapshot_id=snapshot_id or "snap-1",
+                source="nspd",
+                feature_class="restriction_zone",
+                geometry=cover,
+            )
+        ]
+
+    store = SimpleNamespace(
+        list_collection_receipts=lambda case_id: [
+            SimpleNamespace(
+                run_id=base.collection_run_id,
+                aoi_id="aoi-1",
+                nspd_snapshot_id="snap-1",
+                rgis_snapshot_id=None,
+            )
+        ],
+        get_area_of_interest=lambda case_id, aoi_id: SimpleNamespace(
+            parcel_geometry=_square(100),
+            source_crs="EPSG:32637",
+            metric_crs="EPSG:32637",
+        ),
+        load_features=_load_features,
+    )
+    regulations = _zone_regulations(base)
+    warnings: list[str] = []
+
+    without_catalog = _configuration_from_store(
+        store, base, rules, regulations, warnings
+    )
+    assert without_catalog is not None and without_catalog.c == 0
+
+    outcome = _configuration_from_store(
+        store, base, rules, regulations, warnings, load_zouit_catalog()
+    )
+    assert outcome is not None
+    assert outcome.c == 10
+    assert outcome.buildable_parts == 0
+    assert outcome.buildable_area_m2 == pytest.approx(0.0)
+
+
 def test_configuration_still_none_when_no_margin_anywhere(rules):
     """Отступов нет ни у ВРИ участка, ни у целевых видов — честный отказ."""
     from types import SimpleNamespace
@@ -849,7 +974,7 @@ def test_render_quickreport_structure(rules, guidance):
 
     assert markdown.startswith("# Экспресс-оценка земельного участка\n")
     assert (
-        "Отчёт от 07.10.2026 · Данные от 06.10.2026 · Методика оценки — версия 6.3"
+        "Отчёт от 07.10.2026 · Данные от 06.10.2026 · Методика оценки — версия 6.4"
     ) in markdown
     assert "**Кадастровый номер 50:11:0020310:49**" in markdown
     # балл + статус + отметка «предварительная» (U > 0) + причины + пояснение
@@ -1687,7 +1812,7 @@ async def test_prepare_quickreport_persists_markdown(tmp_path) -> None:
     assert result.case_id == "case-quickreport"
     assert result.collection_run_id == receipt.run_id
     assert result.analysis_id == analysis.id
-    assert result.methodology_version == "6.3"
+    assert result.methodology_version == "6.4"
     assert result.markdown.startswith("# Экспресс-оценка земельного участка\n")
     assert "52:26:0040002:3823" in result.markdown
     persisted = store.get_latest_generated_report("case-quickreport", receipt.run_id)

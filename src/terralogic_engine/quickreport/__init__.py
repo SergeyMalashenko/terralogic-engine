@@ -1,7 +1,12 @@
 """QuickReport: экспресс-оценка участка — контекст, скоринг 6.2, yaml-активы."""
 
 from .context import build_quick_context, build_quick_context_from_report
-from .geometry import ConfigurationOutcome, evaluate_configuration
+from .geometry import (
+    ConfigurationOutcome,
+    ParcelShape,
+    evaluate_configuration,
+    evaluate_shape,
+)
 from .model import QuickNarrative, QuickReportModel, build_quick_model
 from .models import (
     QuickFactor,
@@ -63,6 +68,7 @@ __all__ = [
     "MarketingConfig",
     "NarrativeExecResult",
     "NarrativeExecutor",
+    "ParcelShape",
     "QuickFactor",
     "QuickMissingItem",
     "QuickNarrative",
@@ -93,6 +99,7 @@ __all__ = [
     "build_quick_model",
     "compute_verdict",
     "evaluate_configuration",
+    "evaluate_shape",
     "load_marketing",
     "load_narrative_templates",
     "load_scoring_rules",

@@ -199,6 +199,11 @@ class QuickProtocolGeometry(BaseModel):
 
     c: int
     detail: str
+    # метрики свободной области (6.4): заполнены, когда вычитались
+    # блокирующие зоны
+    buildable_area_m2: float | None = None
+    buildable_share: float | None = None
+    buildable_parts: int | None = None
 
 
 class QuickProtocolCheck(BaseModel):

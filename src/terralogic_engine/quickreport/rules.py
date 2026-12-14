@@ -197,6 +197,8 @@ class ScoringRules:
     universal_scale: dict[str, float]
     q_regime_unknown: float
     non_housing_zones: tuple[str, ...] = ()
+    # id спецфакторов, чьи зоны вычитаются из области размещения пятна (6.4)
+    construction_blocking_factors: tuple[str, ...] = ()
 
     def coverage_word(self, percent: float) -> str:
         for min_pct, word in self.coverage_words:
@@ -333,6 +335,11 @@ def load_scoring_rules(path: Path | None = None) -> ScoringRules:
                 str(zone).strip().upper()
                 for zone in (raw.get("non_housing_zones") or [])
                 if str(zone).strip()
+            ),
+            construction_blocking_factors=tuple(
+                str(factor).strip()
+                for factor in (raw.get("construction_blocking_factors") or [])
+                if str(factor).strip()
             ),
         )
     except (KeyError, TypeError, ValueError) as exc:
