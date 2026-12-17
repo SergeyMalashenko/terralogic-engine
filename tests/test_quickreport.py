@@ -798,6 +798,72 @@ def test_configuration_blocking_covering_everything_gives_no_fit():
     assert outcome.buildable_area_m2 == pytest.approx(0.0)
 
 
+_FOOTPRINT_CANDIDATES = [
+    (15.0, 15.0),
+    (12.0, 15.0),
+    (15.0, 10.0),
+    (12.0, 12.0),
+    (10.0, 12.0),
+    (10.0, 10.0),
+    (8.0, 10.0),
+]
+
+
+def _eval_config_footprint(
+    geometry: dict, margin: float, blocking: list[dict] | None = None
+) -> ConfigurationOutcome:
+    outcome = evaluate_configuration(
+        geometry,
+        margin,
+        source_crs="EPSG:32637",
+        metric_crs="EPSG:32637",
+        test_m=10,
+        control_m=12,
+        grid_step_m=1.0,
+        fine_grid_step_m=0.5,
+        tight_c=5,
+        no_fit_c=10,
+        blocking=blocking,
+        footprint_candidates=_FOOTPRINT_CANDIDATES,
+    )
+    assert outcome is not None
+    return outcome
+
+
+def test_configuration_polylabel_rejects_narrow_strip():
+    """Полоса 30×8 без отступа: вписанный круг R≈4 < 5 — быстрый отсев
+    квадрата 10×10; повёрнутое пятно 8×10 при этом размещается."""
+    outcome = _eval_config_footprint(_rectangle(30, 8), 0)
+    assert outcome.c == 10
+    assert outcome.inscribed_radius_m == pytest.approx(4.0, abs=0.3)
+    assert outcome.max_footprint_m == (8.0, 10.0)
+    assert "отсев polylabel" in outcome.detail
+
+
+def test_configuration_max_footprint_rectangular_house():
+    """40×11: 15×15 и 12×15 не входят, 15×10 входит — наибольшее пятно 15×10."""
+    outcome = _eval_config_footprint(_rectangle(40, 11), 0)
+    assert outcome.max_footprint_m == (15.0, 10.0)
+    assert outcome.c == 5  # 12×12 не входит, 10×10 — впритык
+    assert "размещается пятно до 15×10 м" in outcome.detail
+
+
+def test_configuration_max_footprint_in_blocking_pocket():
+    """Запретная полоса посередине 40×20: карманы 15×20, наибольшее пятно 15×15."""
+    strip = _polygon([(15, -5), (25, -5), (25, 25), (15, 25)])
+    outcome = _eval_config_footprint(_rectangle(40, 20), 0, [strip])
+    assert outcome.max_footprint_m == (15.0, 15.0)
+    assert outcome.buildable_parts == 2
+
+
+def test_configuration_tight_but_rectangular_fits():
+    """12×12 не входит, 10×10 — нет, но 8×10 входит: полоса 12×8,
+    C=10, протокол показывает 8×10."""
+    outcome = _eval_config_footprint(_rectangle(12, 8), 0)
+    assert outcome.c == 10
+    assert outcome.max_footprint_m == (8.0, 10.0)
+
+
 def test_configuration_uses_goal_item_margin_when_use_row_empty(rules):
     """Строка ВРИ участка без параметров → отступы целевого вида зоны.
 

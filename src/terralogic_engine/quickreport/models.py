@@ -204,6 +204,10 @@ class QuickProtocolGeometry(BaseModel):
     buildable_area_m2: float | None = None
     buildable_share: float | None = None
     buildable_parts: int | None = None
+    # радиус максимального вписанного круга (polylabel) и наибольшее
+    # разместившееся пятно из кандидатов «какой дом влезает»
+    inscribed_radius_m: float | None = None
+    max_footprint_m: tuple[float, float] | None = None
 
 
 class QuickProtocolCheck(BaseModel):

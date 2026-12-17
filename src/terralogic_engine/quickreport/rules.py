@@ -192,6 +192,8 @@ class ScoringRules:
     config_nofit_deduction: float
     config_grid_step_m: float
     config_fine_grid_step_m: float
+    # пятна-кандидаты протокольной оценки «какой дом влезает» (width, depth)
+    config_footprint_candidates: tuple[tuple[float, float], ...]
     groups: tuple[GroupRule, ...]
     texts: dict[str, str]
     universal_scale: dict[str, float]
@@ -321,6 +323,10 @@ def load_scoring_rules(path: Path | None = None) -> ScoringRules:
             config_nofit_deduction=float(configuration["no_fit_deduction"]),
             config_grid_step_m=float(configuration["grid_step_m"]),
             config_fine_grid_step_m=float(configuration["fine_grid_step_m"]),
+            config_footprint_candidates=tuple(
+                (float(pair[0]), float(pair[1]))
+                for pair in (configuration.get("footprint_candidates_m") or [])
+            ),
             groups=tuple(groups),
             texts={
                 str(key): str(value).strip()

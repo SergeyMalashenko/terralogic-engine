@@ -1497,6 +1497,8 @@ def _protocol(
                 buildable_area_m2=configuration.buildable_area_m2,
                 buildable_share=configuration.buildable_share,
                 buildable_parts=configuration.buildable_parts,
+                inscribed_radius_m=configuration.inscribed_radius_m,
+                max_footprint_m=configuration.max_footprint_m,
             )
             if configuration is not None
             else None
@@ -1923,6 +1925,7 @@ def _configuration_from_store(
         tight_c=int(rules.config_tight_deduction),
         no_fit_c=int(rules.config_nofit_deduction),
         blocking=blocking,
+        footprint_candidates=rules.config_footprint_candidates,
     )
 
 

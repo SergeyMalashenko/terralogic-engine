@@ -26,8 +26,8 @@ import shapely
 from pyproj import Transformer
 from shapely import affinity
 from shapely.geometry import MultiPolygon, Polygon, box, shape
+from shapely.ops import polylabel, unary_union
 from shapely.ops import transform as shapely_transform
-from shapely.ops import unary_union
 
 LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +45,10 @@ class ConfigurationOutcome:
     buildable_area_m2: float | None = None  # площадь после отступов и вычета зон
     buildable_share: float | None = None  # доля от площади участка
     buildable_parts: int | None = None  # число связных «карманов»
+    # Радиус максимального вписанного круга (polylabel) и наибольшее
+    # разместившееся пятно из кандидатов (width, depth), если запрошены.
+    inscribed_radius_m: float | None = None
+    max_footprint_m: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -173,8 +177,10 @@ def _orientation_angles(polygon: Any) -> tuple[float, float]:
         return 0.0, 90.0
 
 
-def _fits(region: Any, side: float, angles: tuple[float, ...], step: float) -> bool:
-    """Квадрат side×side размещается в region: сетка переносов × углы поворота."""
+def _fits(
+    region: Any, width: float, depth: float, angles: tuple[float, ...], step: float
+) -> bool:
+    """Прямоугольник width×depth размещается в region: сетка переносов × углы."""
     if region.is_empty:
         return False
     # мультиконтурная область (после вычета зон): каждый «карман» проверяется
@@ -187,13 +193,14 @@ def _fits(region: Any, side: float, angles: tuple[float, ...], step: float) -> b
             reverse=True,
         )
         return any(
-            _fits_single(part, side, angles, step) for part in ordered[:_MAX_PARTS]
+            _fits_single(part, width, depth, angles, step)
+            for part in ordered[:_MAX_PARTS]
         )
-    return _fits_single(region, side, angles, step)
+    return _fits_single(region, width, depth, angles, step)
 
 
 def _fits_single(
-    region: Any, side: float, angles: tuple[float, ...], step: float
+    region: Any, width: float, depth: float, angles: tuple[float, ...], step: float
 ) -> bool:
     """Сетка переносов × углы поворота по одному связному полигону."""
     if region.is_empty:
@@ -206,27 +213,79 @@ def _fits_single(
     # шаг растёт, чтобы число кандидатов не превышало предохранитель
     while (span_x / step + 1) * (span_y / step + 1) * len(angles) > _MAX_CANDIDATES:
         step *= 2.0
-    half = side / 2.0
+    half_w = width / 2.0
+    half_d = depth / 2.0
     # кроме сетки — позиции с выравниванием по границам/центру области
-    # (точное вписывание «контур в контур» сетка может не накрыть)
-    anchors_x = {min_x + half, max_x - half, (min_x + max_x) / 2.0}
-    anchors_y = {min_y + half, max_y - half, (min_y + max_y) / 2.0}
+    # (точное вписывание «контур в контур» сетка может не накрыть);
+    # полупериоды повёрнутого прямоугольника меняются местами — оба варианта
+    anchors_x = {
+        min_x + half_w,
+        max_x - half_w,
+        min_x + half_d,
+        max_x - half_d,
+        (min_x + max_x) / 2.0,
+    }
+    anchors_y = {
+        min_y + half_d,
+        max_y - half_d,
+        min_y + half_w,
+        max_y - half_w,
+        (min_y + max_y) / 2.0,
+    }
     xs = sorted(anchors_x | {min_x + step / 2.0 + k * step for k in range(int(span_x / step) + 2)})
     ys = sorted(anchors_y | {min_y + step / 2.0 + k * step for k in range(int(span_y / step) + 2)})
+    shapely.prepare(region)  # ускорение серии covers() по одной области
     for y in ys:
         for x in xs:
-            if x - half < min_x or x + half > max_x or y - half < min_y or y + half > max_y:
-                continue
-            cell = box(x - half, y - half, x + half, y + half)
-            if region.covers(cell):
-                return True
-            for angle in angles:
-                if (
-                    angle % 180.0
-                    and region.covers(affinity.rotate(cell, angle, origin=(x, y)))
-                ):
+            cell = box(x - half_w, y - half_d, x + half_w, y + half_d)
+            variants = [cell]
+            variants.extend(
+                affinity.rotate(cell, angle, origin=(x, y))
+                for angle in angles
+                if angle % 180.0
+            )
+            for variant in variants:
+                # предпроверка по bbox области — по каждому повороту отдельно:
+                # неповёрнутая ячейка может выходить за bbox, повёрнутая — влезать
+                vx0, vy0, vx1, vy1 = variant.bounds
+                if vx0 < min_x or vx1 > max_x or vy0 < min_y or vy1 > max_y:
+                    continue
+                if region.covers(variant):
                     return True
     return False
+
+
+def _inscribed_radius(region: Any, *, tolerance: float) -> float:
+    """Радиус максимального вписанного круга (polylabel), 0 для пустой области."""
+    if region.is_empty:
+        return 0.0
+    try:
+        pole = polylabel(region, tolerance=tolerance)
+        return float(pole.distance(region.boundary))
+    except Exception:  # noqa: BLE001 — вырожденная область: отказ от отсева
+        return math.inf
+
+
+def evaluate_max_footprint(
+    region: Any,
+    candidates: Sequence[tuple[float, float]],
+    angles: tuple[float, ...],
+    step: float,
+) -> tuple[float, float] | None:
+    """Наибольшее размещаемое пятно из кандидатов (по площади, убывание).
+
+    Кандидаты (width, depth); поворот на 90° покрывается углами поиска,
+    поэтому пары (10, 12) и (12, 10) эквивалентны.
+    """
+    ordered = sorted(
+        {(float(w), float(d)) for w, d in candidates},
+        key=lambda item: item[0] * item[1],
+        reverse=True,
+    )
+    for width, depth in ordered:
+        if _fits(region, width, depth, angles, step):
+            return width, depth
+    return None
 
 
 def evaluate_configuration(
@@ -242,6 +301,7 @@ def evaluate_configuration(
     tight_c: int,
     no_fit_c: int,
     blocking: Sequence[dict[str, Any]] | None = None,
+    footprint_candidates: Sequence[tuple[float, float]] | None = None,
 ) -> ConfigurationOutcome | None:
     """C по методике 4.4; None — контур недостоверен, тест не выполнен.
 
@@ -252,6 +312,11 @@ def evaluate_configuration(
     область размещения = участок − отступы − блокирующие зоны (методика 6.4).
     Пятно ищется в свободной области; в протокол добавляются её площадь,
     доля от участка и число связных «карманов».
+
+    footprint_candidates — пятна (width, depth) для оценки «какой дом
+    влезает»: в протокол уходит наибольшее разместившееся (по площади).
+    Перед сеточным поиском — быстрый отсев по радиусу максимального
+    вписанного круга (polylabel).
     """
     try:
         polygon = shape(parcel_geometry)
@@ -323,24 +388,53 @@ def evaluate_configuration(
             buildable_share=buildable_share,
             buildable_parts=buildable_parts,
         )
+    # polylabel: быстрый отсев — квадрат side требует вписанный круг side/2;
+    # погрешность допуска учитывается в пессимистичную сторону
+    tolerance = fine_grid_step_m / 2.0
+    inscribed_radius = _inscribed_radius(region, tolerance=tolerance)
+    detail += f"; вписанный круг R≈{inscribed_radius:.1f} м"
+    max_footprint: tuple[float, float] | None = None
+    if footprint_candidates:
+        max_footprint = evaluate_max_footprint(
+            region,
+            footprint_candidates,
+            (0.0, 90.0, *base_angles),
+            grid_step_m,
+        )
+        if max_footprint is not None:
+            detail += f"; размещается пятно до {max_footprint[0]:g}×{max_footprint[1]:g} м"
+        else:
+            detail += "; ни одно пятно-кандидат не размещается"
+    if 2.0 * (inscribed_radius + tolerance) < test_m:
+        return ConfigurationOutcome(
+            c=no_fit_c,
+            detail=f"{detail}; 10×10 не размещается (отсев polylabel)",
+            buildable_area_m2=buildable_area,
+            buildable_share=buildable_share,
+            buildable_parts=buildable_parts,
+            inscribed_radius_m=inscribed_radius,
+            max_footprint_m=max_footprint,
+        )
     outcome_kwargs = {
         "buildable_area_m2": buildable_area,
         "buildable_share": buildable_share,
         "buildable_parts": buildable_parts,
+        "inscribed_radius_m": inscribed_radius,
+        "max_footprint_m": max_footprint,
     }
     # контрольный контур с резервом
-    if _fits(region, control_m, (0.0, 90.0, *base_angles), grid_step_m):
+    if _fits(region, control_m, control_m, (0.0, 90.0, *base_angles), grid_step_m):
         return ConfigurationOutcome(
             c=0, detail=f"{detail}; 12×12 размещается", **outcome_kwargs
         )
     # тестовый контур
-    if _fits(region, test_m, (0.0, 90.0, *base_angles), grid_step_m):
+    if _fits(region, test_m, test_m, (0.0, 90.0, *base_angles), grid_step_m):
         return ConfigurationOutcome(
             c=tight_c, detail=f"{detail}; 10×10 размещается", **outcome_kwargs
         )
     # подтверждающий поиск мелкой сеткой с диагональными углами
     fine_angles = (0.0, 45.0, 90.0, 135.0, *base_angles)
-    if _fits(region, test_m, fine_angles, fine_grid_step_m):
+    if _fits(region, test_m, test_m, fine_angles, fine_grid_step_m):
         return ConfigurationOutcome(
             c=tight_c,
             detail=f"{detail}; 10×10 размещается (мелкая сетка {fine_grid_step_m:g} м)",

@@ -5,6 +5,7 @@ from .geometry import (
     ConfigurationOutcome,
     ParcelShape,
     evaluate_configuration,
+    evaluate_max_footprint,
     evaluate_shape,
 )
 from .model import QuickNarrative, QuickReportModel, build_quick_model
@@ -99,6 +100,7 @@ __all__ = [
     "build_quick_model",
     "compute_verdict",
     "evaluate_configuration",
+    "evaluate_max_footprint",
     "evaluate_shape",
     "load_marketing",
     "load_narrative_templates",
