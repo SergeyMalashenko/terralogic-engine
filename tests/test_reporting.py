@@ -522,3 +522,56 @@ async def test_prepare_case_from_listing_unavailable_is_preparation_error(
     with pytest.raises(CasePreparationError) as exc_info:
         await service.prepare_case_from_listing("https://www.avito.ru/x_1")
     assert not isinstance(exc_info.value, ListingResolutionError)
+
+
+def test_document_vri_item_splits_floors_from_percentage() -> None:
+    """Старые извлечения geodocs: «N эт. – M%» в building_percentage."""
+    from terralogic_engine.reporting.models import DocumentVriItemContext
+
+    item = DocumentVriItemContext.model_validate(
+        {"code": "2.1", "building_percentage": "2 эт. – 25%"}
+    )
+    assert item.max_floors == 2
+    assert item.building_percentage == "25%"
+
+    item = DocumentVriItemContext.model_validate(
+        {"code": "2.3", "building_percentage": "до 3 эт. - 50,8%"}
+    )
+    assert item.max_floors == 3
+    assert item.building_percentage == "50,8%"
+
+    # серия «доля застройки по этажности» — скаляры по максимальной
+    # этажности (самый строгий процент); вариант со слитной записью
+    item = DocumentVriItemContext.model_validate(
+        {"code": "2.1", "building_percentage": "1 эт. - 59,0%2 эт. - 50,8%3 эт. - 44,1%"}
+    )
+    assert item.max_floors == 3
+    assert item.building_percentage == "44,1%"
+
+    item = DocumentVriItemContext.model_validate(
+        {"code": "2.1", "building_percentage": "1 эт. – 30%, 2 эт. – 25%, 3 эт. – 20%"}
+    )
+    assert item.max_floors == 3
+    assert item.building_percentage == "20%"
+
+    # описательный текст со словом «этажей» — не маркер, не трогаем
+    text = "Размещение малоэтажных домов (высотой до 4 этажей, включая мансардный)"
+    item = DocumentVriItemContext.model_validate(
+        {"code": "2.1", "building_percentage": text}
+    )
+    assert item.max_floors is None
+    assert item.building_percentage == text
+
+    # уже разделённые поля не трогаем
+    item = DocumentVriItemContext.model_validate(
+        {"code": "2.1", "max_floors": 3, "building_percentage": "25%"}
+    )
+    assert item.max_floors == 3
+    assert item.building_percentage == "25%"
+
+    # строка без маркера этажности остаётся как есть
+    item = DocumentVriItemContext.model_validate(
+        {"code": "4.4", "building_percentage": "40%"}
+    )
+    assert item.max_floors is None
+    assert item.building_percentage == "40%"

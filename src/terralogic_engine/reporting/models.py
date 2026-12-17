@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from terralogic_engine.analytics.models import (
     IntersectionSummary,
@@ -175,6 +176,18 @@ class UrbanPlanningReportContext(BaseModel):
     )
 
 
+# Ячейки вида «3 эт. – 40%» из старых извлечений geodocs несут два
+# параметра: предельную этажность и процент застройки. Встречаются и
+# серии «1 эт. - 59,0%2 эт. - 50,8%...» — доля застройки по этажности;
+# скаляры тогда снимаются по максимальной этажности (самый строгий
+# процент). Точка после «эт» обязательна: «этажей» в описаниях не
+# считается маркером. Логика зеркалит валидатор geodocs VriItem.
+_FLOORS_PCT_RE = re.compile(
+    r"(\d{1,2})\s*эт\.\s*[-–—]?\s*(\d{1,3}(?:[.,]\d+)?\s*%?)"
+)
+_FLOORS_MARKER_RE = re.compile(r"(\d{1,2})\s*эт\.")
+
+
 class DocumentVriItemContext(BaseModel):
     """One bounded row of a permitted-use table extracted from a document."""
 
@@ -186,6 +199,29 @@ class DocumentVriItemContext(BaseModel):
     building_percentage: int | float | str | None = None
     max_floors: int | float | str | None = None
     margin: int | float | str | None = None
+
+    @model_validator(mode="after")
+    def _split_floors_from_percentage(self) -> DocumentVriItemContext:
+        if self.max_floors is not None or not isinstance(
+            self.building_percentage, str
+        ):
+            return self
+        text = self.building_percentage
+        pairs = [
+            (int(floors), pct.strip())
+            for floors, pct in _FLOORS_PCT_RE.findall(text)
+        ]
+        if pairs:
+            top_floors, top_pct = max(pairs, key=lambda pair: pair[0])
+            self.max_floors = top_floors
+            self.building_percentage = top_pct or None
+            return self
+        marker = _FLOORS_MARKER_RE.search(text)
+        if marker is None:
+            return self
+        self.max_floors = int(marker.group(1))
+        self.building_percentage = None
+        return self
 
 
 class DocumentVriZoneContext(BaseModel):
