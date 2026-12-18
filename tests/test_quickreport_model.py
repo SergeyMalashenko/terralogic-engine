@@ -248,3 +248,33 @@ def test_full_product_structure_golden(quick):
     assert first.index("## Ограничения отчёта") < first.index(
         "## Что ещё нужно проверить"
     )
+
+
+def test_quick_model_includes_shape_sentence(quick):
+    from terralogic_engine.quickreport.models import QuickProtocolShape
+
+    quick.protocol.shape = QuickProtocolShape(
+        label="rectangular",
+        area_m2=1000.0,
+        perimeter_m=130.0,
+        rectangularity=0.95,
+        mrr_length_m=40.0,
+        mrr_width_m=25.0,
+        parts=1,
+        holes=0,
+        integrity=1.0,
+        detail="",
+    )
+    model = build_quick_model(quick)
+    assert model.parcel_shape_text == (
+        "Форма участка прямоугольная, габариты ~40×25 м."
+    )
+    markdown = render_quickreport(quick, today=date(2026, 10, 7))
+    assert "Форма участка прямоугольная, габариты ~40×25 м." in markdown
+
+    quick.protocol.shape.label = "irregular"
+    quick.protocol.shape.rectangularity = 0.76
+    quick.protocol.shape.holes = 2
+    model = build_quick_model(quick)
+    assert "отлична от прямоугольной (отклонение ~24%)" in model.parcel_shape_text
+    assert "исключённые области (2)" in model.parcel_shape_text

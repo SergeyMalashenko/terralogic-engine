@@ -400,7 +400,7 @@ def render_quick_model(
         "## Паспорт участка",
         "",
         *_passport_lines(model.parcel_passport),
-        "",
+        *([model.parcel_shape_text, ""] if model.parcel_shape_text else [""]),
         "## Территориальная зона и разрешённое использование",
         "",
         *_zone_regulations_lines(zone_regulations),

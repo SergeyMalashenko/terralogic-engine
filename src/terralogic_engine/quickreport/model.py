@@ -107,6 +107,7 @@ class QuickReportModel(BaseModel):
     established_facts: list[str] = Field(default_factory=list)
     attention_factors: list[QuickFactor] = Field(default_factory=list)
     parcel_passport: QuickPassport
+    parcel_shape_text: str | None = None
     environment: QuickSurroundings
     missing_information: list[QuickMissingItem] = Field(default_factory=list)
     limitations: str = REPORT_LIMITATIONS
@@ -161,6 +162,30 @@ def _established_facts(context: QuickReportContext) -> list[str]:
     return facts
 
 
+def _shape_sentence(context: QuickReportContext) -> str | None:
+    """Фраза о форме участка для паспорта; None — метрики не вычислены."""
+    protocol = context.protocol
+    shape = protocol.shape if protocol is not None else None
+    if shape is None:
+        return None
+    dims = f"габариты ~{shape.mrr_length_m:.0f}×{shape.mrr_width_m:.0f} м"
+    if shape.label == "rectangular":
+        text = f"Форма участка прямоугольная, {dims}."
+    elif shape.label == "elongated":
+        text = f"Участок вытянутой формы, {dims}."
+    elif shape.label == "multipart":
+        text = f"Участок состоит из {shape.parts} контуров, {dims}."
+    else:
+        deviation = round((1.0 - shape.rectangularity) * 100)
+        text = (
+            f"Форма участка отлична от прямоугольной "
+            f"(отклонение ~{deviation}%), {dims}."
+        )
+    if shape.holes > 0:
+        text += f" Внутри контура — исключённые области ({shape.holes})."
+    return text
+
+
 def build_quick_model(
     context: QuickReportContext,
     marketing: MarketingConfig | None = None,
@@ -185,6 +210,7 @@ def build_quick_model(
         established_facts=_established_facts(context),
         attention_factors=list(context.factors),
         parcel_passport=context.parcel,
+        parcel_shape_text=_shape_sentence(context),
         environment=context.surroundings,
         missing_information=list(context.missing),
         marketing=(

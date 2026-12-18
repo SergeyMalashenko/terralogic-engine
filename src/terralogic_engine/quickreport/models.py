@@ -210,6 +210,21 @@ class QuickProtocolGeometry(BaseModel):
     max_footprint_m: tuple[float, float] | None = None
 
 
+class QuickProtocolShape(BaseModel):
+    """Метрики и класс формы участка (информационный блок, не в балле)."""
+
+    label: str  # rectangular | elongated | irregular | multipart
+    area_m2: float
+    perimeter_m: float
+    rectangularity: float  # S_гросс / S_MRR: 1.0 — идеальный прямоугольник
+    mrr_length_m: float
+    mrr_width_m: float
+    parts: int
+    holes: int
+    integrity: float
+    detail: str
+
+
 class QuickProtocolCheck(BaseModel):
     """Результат одной обязательной проверки ключевых зон (п. 4.1)."""
 
@@ -248,6 +263,7 @@ class QuickProtocol(BaseModel):
     zone_use_deduction: float = 0.0
     area: QuickProtocolArea | None = None
     geometry: QuickProtocolGeometry | None = None
+    shape: QuickProtocolShape | None = None
     g: float | None = None
     raw_score: int | None = None
     score: int | None = None

@@ -290,6 +290,10 @@ def _geometry_lines(protocol: QuickProtocol) -> list[str]:
     else:
         lines.append(f"- C = {protocol.geometry.c}")
         lines.append(f"- Протокол теста: {protocol.geometry.detail}")
+    if protocol.shape is not None:
+        lines.append(
+            f"- Форма участка: {protocol.shape.label} ({protocol.shape.detail})"
+        )
     return lines
 
 

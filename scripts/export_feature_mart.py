@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from terralogic_engine.quickreport.context import build_quick_context
-from terralogic_engine.quickreport.geometry import evaluate_shape
+from terralogic_engine.quickreport.geometry import classify_shape, evaluate_shape
 from terralogic_engine.quickreport.rules import (
     ScoringRules,
     load_scoring_rules,
@@ -62,6 +62,7 @@ def _shape_row(store: LocalCaseStore, case_id: str, run_id: str) -> dict[str, An
     if shape is None:
         return {}
     return {
+        "shape_label": classify_shape(shape),
         "shape_area_m2": shape.area_m2,
         "shape_perimeter_m": shape.perimeter_m,
         "shape_rectangularity": shape.rectangularity,

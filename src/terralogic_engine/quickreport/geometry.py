@@ -162,6 +162,37 @@ def evaluate_shape(
     )
 
 
+# Пороги классификации формы (калибровка по витрине 1189 кейсов,
+# 2026-12-19): прямоугольность медиана 0.954, вытянутость p95 ≈ 3.1.
+SHAPE_RECTANGULARITY_MIN = 0.9
+SHAPE_ELONGATED_ASPECT = 3.0
+
+# Ключи классов формы участка; русские подписи — на слое рендера.
+SHAPE_RECTANGULAR = "rectangular"
+SHAPE_ELONGATED = "elongated"
+SHAPE_IRREGULAR = "irregular"
+SHAPE_MULTIPART = "multipart"
+
+
+def classify_shape(shape: ParcelShape) -> str:
+    """Класс формы участка по метрикам ParcelShape.
+
+    Приоритет: мультиконтурный > вытянутый > прямоугольный > нестандартный.
+    Вытянутый при R≥порога длинный, но читается клиентом как полоса —
+    поэтому старше прямоугольного.
+    """
+    if shape.parts > 1:
+        return SHAPE_MULTIPART
+    aspect = (
+        shape.mrr_length_m / shape.mrr_width_m if shape.mrr_width_m > 0 else 0.0
+    )
+    if aspect > SHAPE_ELONGATED_ASPECT:
+        return SHAPE_ELONGATED
+    if shape.rectangularity >= SHAPE_RECTANGULARITY_MIN:
+        return SHAPE_RECTANGULAR
+    return SHAPE_IRREGULAR
+
+
 def _orientation_angles(polygon: Any) -> tuple[float, float]:
     """Углы ориентации минимального повёрнутого прямоугольника (0 и +90°)."""
     try:

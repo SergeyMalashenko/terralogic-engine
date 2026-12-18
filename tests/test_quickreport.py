@@ -2153,3 +2153,44 @@ async def test_prepare_quickreport_offline_still_builds_map(tmp_path) -> None:
     assert result.map_relative_path is not None
     assert "Подложка карты недоступна" in result.markdown
     assert any("подложка" in warning for warning in result.warnings)
+
+
+def _shape_metrics(**kw):
+    from terralogic_engine.quickreport import ParcelShape
+
+    base = {
+        "area_m2": 1000.0,
+        "perimeter_m": 130.0,
+        "rectangularity": 0.95,
+        "mrr_length_m": 40.0,
+        "mrr_width_m": 25.0,
+        "mrr_angle_deg": 0.0,
+        "parts": 1,
+        "largest_part_share": 1.0,
+        "holes": 0,
+        "holes_area_m2": 0.0,
+        "integrity": 1.0,
+        "detail": "",
+    }
+    base.update(kw)
+    return ParcelShape(**base)
+
+
+def test_classify_shape_labels():
+    from terralogic_engine.quickreport import classify_shape
+
+    assert classify_shape(_shape_metrics()) == "rectangular"
+    # вытянутость старше прямоугольности: длинная полоса даже при R≈1
+    assert (
+        classify_shape(_shape_metrics(mrr_length_m=90.0, rectangularity=0.98))
+        == "elongated"
+    )
+    assert classify_shape(_shape_metrics(rectangularity=0.7)) == "irregular"
+    assert classify_shape(_shape_metrics(parts=2, largest_part_share=0.8)) == (
+        "multipart"
+    )
+    # граница aspect ровно 3.0 — ещё прямоугольный/нестандартный, не вытянутый
+    assert (
+        classify_shape(_shape_metrics(mrr_length_m=75.0, rectangularity=0.95))
+        == "rectangular"
+    )

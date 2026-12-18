@@ -28,7 +28,13 @@ from terralogic_engine.reporting.models import (
 )
 from terralogic_engine.store.base import CaseStore
 
-from .geometry import ConfigurationOutcome, evaluate_configuration
+from .geometry import (
+    ConfigurationOutcome,
+    ParcelShape,
+    classify_shape,
+    evaluate_configuration,
+    evaluate_shape,
+)
 from .models import (
     QuickFactor,
     QuickMissingItem,
@@ -41,6 +47,7 @@ from .models import (
     QuickProtocolFactor,
     QuickProtocolGeometry,
     QuickProtocolGroup,
+    QuickProtocolShape,
     QuickProtocolSource,
     QuickReportContext,
     QuickSurroundings,
@@ -1479,6 +1486,7 @@ def _protocol(
     target_prefix: str | None,
     verdict_result: VerdictResult,
     zone_use_state: str = "",
+    shape: ParcelShape | None = None,
 ) -> QuickProtocol:
     """Сводит внутренние структуры расчёта в протокол сервисного отчёта."""
     restrictions_total = sum(group.deduction for group in verdict_result.groups)
@@ -1569,6 +1577,22 @@ def _protocol(
             else None
         ),
         g=g,
+        shape=(
+            QuickProtocolShape(
+                label=classify_shape(shape),
+                area_m2=shape.area_m2,
+                perimeter_m=shape.perimeter_m,
+                rectangularity=shape.rectangularity,
+                mrr_length_m=shape.mrr_length_m,
+                mrr_width_m=shape.mrr_width_m,
+                parts=shape.parts,
+                holes=shape.holes,
+                integrity=shape.integrity,
+                detail=shape.detail,
+            )
+            if shape is not None
+            else None
+        ),
         raw_score=raw_score,
         score=verdict_result.score,
         status_key=verdict_result.status.key,
@@ -1733,12 +1757,14 @@ def build_quick_context_from_report(
     guidance: ZoneGuidance | None = None,
     catalog: ZouitCatalog | None = None,
     configuration: ConfigurationOutcome | None = None,
+    shape: ParcelShape | None = None,
 ) -> QuickReportContext:
     """Чистая сборка QuickReportContext из ReportContext (без store).
 
     ``configuration`` — результат геометрической проверки (считается на уровне
     store-обёртки); None — C неизвестен и числовая оценка не выдаётся
-    (методика 6.2, п. 4.4).
+    (методика 6.2, п. 4.4). ``shape`` — метрики формы участка (там же);
+    информационный блок протокола, на балл не влияет.
     """
     rules = rules or load_scoring_rules()
     guidance = guidance or load_zone_guidance()
@@ -1888,6 +1914,7 @@ def build_quick_context_from_report(
         target_prefix=", ".join(prefixes) if prefixes else None,
         verdict_result=verdict_result,
         zone_use_state=zone_use_state,
+        shape=shape,
     )
     missing = _missing_items(
         rules=rules,
@@ -1928,6 +1955,30 @@ def build_quick_context_from_report(
         missing=missing,
         warnings=warnings,
         protocol=protocol,
+    )
+
+
+def _parcel_aoi(store: CaseStore, case_id: str, run_id: str):
+    """AreaOfInterest прогона кейса; None — запись не найдена."""
+    receipts = store.list_collection_receipts(case_id)
+    receipt = next((item for item in receipts if item.run_id == run_id), None)
+    aoi_id = receipt.aoi_id if receipt is not None else None
+    if aoi_id is None:
+        return None
+    try:
+        return store.get_area_of_interest(case_id, aoi_id)
+    except KeyError:
+        return None
+
+
+def _shape_from_store(store: CaseStore, base: ReportContext) -> ParcelShape | None:
+    """Метрики формы участка по контуру из case-store; None — контур
+    недоступен или недостоверен."""
+    aoi = _parcel_aoi(store, base.case_id, base.collection_run_id)
+    if aoi is None or not aoi.parcel_geometry:
+        return None
+    return evaluate_shape(
+        aoi.parcel_geometry, source_crs=aoi.source_crs, metric_crs=aoi.metric_crs
     )
 
 
@@ -2072,12 +2123,14 @@ def build_quick_context(
     configuration = _configuration_from_store(
         store, base, rules, _zone_regulations(base), warnings, catalog
     )
+    shape = _shape_from_store(store, base)
     context = build_quick_context_from_report(
         base,
         rules=rules,
         guidance=guidance,
         catalog=catalog,
         configuration=configuration,
+        shape=shape,
     )
     context.warnings.extend(warnings)
     return context

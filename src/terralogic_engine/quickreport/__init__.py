@@ -4,6 +4,7 @@ from .context import build_quick_context, build_quick_context_from_report
 from .geometry import (
     ConfigurationOutcome,
     ParcelShape,
+    classify_shape,
     evaluate_configuration,
     evaluate_max_footprint,
     evaluate_shape,
@@ -98,6 +99,7 @@ __all__ = [
     "build_quick_context",
     "build_quick_context_from_report",
     "build_quick_model",
+    "classify_shape",
     "compute_verdict",
     "evaluate_configuration",
     "evaluate_max_footprint",
