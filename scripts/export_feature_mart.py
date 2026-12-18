@@ -28,7 +28,7 @@ from terralogic_engine.quickreport.rules import (
 )
 from terralogic_engine.store.local import LocalCaseStore
 
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2
 
 EFFECT_CODES = ("E0", "E1", "E2", "E3", "E4", "Q30")
 
@@ -164,6 +164,26 @@ def _vri_row(context: Any) -> dict[str, Any]:
     row["vri_n_kind_unknown"] = kinds["unknown"]
     row["vri_max_floors"] = max(floors) if floors else None
     row["vri_max_building_pct"] = max(pcts) if pcts else None
+    # параметры целевого ВРИ (префикс протокола, напр. «2.1») — для
+    # калибровки 25b/25c (вид разрешения) и 25f/25g (пятно по проценту)
+    prefix = row.get("target_use_prefix")
+    targets = [
+        use
+        for use in regs.housing_uses
+        if prefix and (use.code or "").startswith(str(prefix))
+    ]
+    if targets:
+        row["vri_target_has_main"] = any(use.kind == "main" for use in targets)
+        row["vri_target_has_aux"] = any(use.kind == "aux" for use in targets)
+        row["vri_target_has_conditional"] = any(
+            use.kind == "conditional" for use in targets
+        )
+        target_pcts = [v for v in (_num(use.building_percentage) for use in targets) if v is not None]
+        target_floors = [v for v in (_num(use.max_floors) for use in targets) if v is not None]
+        target_area_min = [v for v in (_num(use.area_min) for use in targets) if v is not None]
+        row["vri_target_building_pct"] = max(target_pcts) if target_pcts else None
+        row["vri_target_max_floors"] = max(target_floors) if target_floors else None
+        row["vri_target_area_min"] = min(target_area_min) if target_area_min else None
     return row
 
 
