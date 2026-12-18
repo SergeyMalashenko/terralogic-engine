@@ -208,6 +208,8 @@ class QuickProtocolGeometry(BaseModel):
     # разместившееся пятно из кандидатов «какой дом влезает»
     inscribed_radius_m: float | None = None
     max_footprint_m: tuple[float, float] | None = None
+    # свободная область размещения в EPSG:4326 — слой на карте отчёта
+    buildable_geometry: dict | None = None
 
 
 class QuickProtocolShape(BaseModel):

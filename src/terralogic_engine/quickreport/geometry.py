@@ -25,7 +25,7 @@ from typing import Any
 import shapely
 from pyproj import Transformer
 from shapely import affinity
-from shapely.geometry import MultiPolygon, Polygon, box, shape
+from shapely.geometry import MultiPolygon, Polygon, box, mapping, shape
 from shapely.ops import polylabel, unary_union
 from shapely.ops import transform as shapely_transform
 
@@ -49,6 +49,9 @@ class ConfigurationOutcome:
     # разместившееся пятно из кандидатов (width, depth), если запрошены.
     inscribed_radius_m: float | None = None
     max_footprint_m: tuple[float, float] | None = None
+    # Свободная область размещения (участок − отступы − блокирующие зоны)
+    # в source_crs — слой «область допустимого размещения» на карте отчёта.
+    buildable_geometry: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -411,6 +414,13 @@ def evaluate_configuration(
                 )
             except Exception:  # noqa: BLE001 — сбой вычитания не роняет проверку
                 LOGGER.warning("configuration: вычитание блокирующих зон не удалось")
+    buildable_geometry: dict[str, Any] | None = None
+    if not region.is_empty:
+        try:
+            inverse = Transformer.from_crs(metric_crs, source_crs, always_xy=True)
+            buildable_geometry = mapping(shapely_transform(inverse.transform, region))
+        except Exception:  # noqa: BLE001 — карта деградирует, проверка живёт
+            LOGGER.warning("configuration: обратная проекция свободной области не удалась")
     if region.is_empty:
         return ConfigurationOutcome(
             c=no_fit_c,
@@ -445,6 +455,7 @@ def evaluate_configuration(
             buildable_parts=buildable_parts,
             inscribed_radius_m=inscribed_radius,
             max_footprint_m=max_footprint,
+            buildable_geometry=buildable_geometry,
         )
     outcome_kwargs = {
         "buildable_area_m2": buildable_area,
@@ -452,6 +463,7 @@ def evaluate_configuration(
         "buildable_parts": buildable_parts,
         "inscribed_radius_m": inscribed_radius,
         "max_footprint_m": max_footprint,
+        "buildable_geometry": buildable_geometry,
     }
     # контрольный контур с резервом
     if _fits(region, control_m, control_m, (0.0, 90.0, *base_angles), grid_step_m):

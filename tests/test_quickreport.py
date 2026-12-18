@@ -2194,3 +2194,39 @@ def test_classify_shape_labels():
         classify_shape(_shape_metrics(mrr_length_m=75.0, rectangularity=0.95))
         == "rectangular"
     )
+
+
+def test_configuration_exports_buildable_geometry():
+    """Свободная область экспортируется в source_crs — слой карты отчёта."""
+    from shapely.geometry import shape as _to_shape
+
+    strip = _polygon([(15, -5), (25, -5), (25, 25), (15, 25)])
+    outcome = _eval_config_blocking(_rectangle(40, 20), 0, [strip])
+    assert outcome.buildable_geometry is not None
+    exported = _to_shape(outcome.buildable_geometry)
+    # source_crs == metric_crs в тестовом стенде: координаты метрические
+    assert exported.area == pytest.approx(outcome.buildable_area_m2)
+    minx, miny, maxx, maxy = exported.bounds
+    assert (minx, miny, maxx, maxy) == (
+        pytest.approx(0.0),
+        pytest.approx(0.0),
+        pytest.approx(40.0),
+        pytest.approx(20.0),
+    )
+
+    # без блокирующих зон область = участок − отступы
+    outcome = evaluate_configuration(
+        _rectangle(40, 20),
+        3,
+        source_crs="EPSG:32637",
+        metric_crs="EPSG:32637",
+        test_m=10,
+        control_m=12,
+        grid_step_m=1.0,
+        fine_grid_step_m=0.5,
+        tight_c=5,
+        no_fit_c=10,
+    )
+    assert outcome.buildable_geometry is not None
+    exported = _to_shape(outcome.buildable_geometry)
+    assert exported.area == pytest.approx(34 * 14)

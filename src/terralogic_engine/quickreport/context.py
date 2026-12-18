@@ -1572,6 +1572,7 @@ def _protocol(
                 buildable_parts=configuration.buildable_parts,
                 inscribed_radius_m=configuration.inscribed_radius_m,
                 max_footprint_m=configuration.max_footprint_m,
+                buildable_geometry=configuration.buildable_geometry,
             )
             if configuration is not None
             else None

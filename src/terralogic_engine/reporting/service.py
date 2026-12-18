@@ -821,6 +821,18 @@ class ReportingService:
                 return None, None, ["карта не построена: нет геометрии участка"]
             features = self._run_features(case_id, context.collection_run_id)
             layers = mapimg.collect_map_layers(features)
+            protocol_geometry = (
+                context.protocol.geometry if context.protocol is not None else None
+            )
+            if protocol_geometry is not None and protocol_geometry.buildable_geometry:
+                layers.append(
+                    mapimg.MapLayer(
+                        label="Область допустимого размещения",
+                        geometry=protocol_geometry.buildable_geometry,
+                        fill=(46, 139, 87, 60),
+                        outline=(34, 100, 60),
+                    )
+                )
             parcel_label = context.parcel.cadastral_number
             if context.parcel.area_m2:
                 area = f"{context.parcel.area_m2:,.0f}".replace(",", " ")
