@@ -224,6 +224,8 @@ def _case_row(
                 "restrictions_total": protocol.restrictions_total,
                 "q_total": protocol.q_total,
                 "u_total": protocol.u_total,
+                "zone_use_state": protocol.zone_use_state,
+                "zone_use_deduction": protocol.zone_use_deduction,
                 "g": protocol.g,
                 "status_key": protocol.status_key,
                 "conservative": bool(protocol.conservative),

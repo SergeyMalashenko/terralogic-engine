@@ -70,6 +70,11 @@ def _summary_lines(context: QuickReportContext, protocol: QuickProtocol) -> list
             f"− {_g(protocol.u_total)} (U)",
             f"− {_g(protocol.g or 0.0)} (G)",
         ]
+        if protocol.zone_use_deduction > 0:
+            parts.append(
+                f"− {_g(protocol.zone_use_deduction)} "
+                f"(V — вид целевого ВРИ: {protocol.zone_use_state})"
+            )
         arithmetic = " ".join(parts)
         clamp_note = (
             ""

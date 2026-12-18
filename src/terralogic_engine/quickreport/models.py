@@ -243,6 +243,9 @@ class QuickProtocol(BaseModel):
     catalog_coverage: list[QuickProtocolClassState] = Field(default_factory=list)
     communications: list[QuickProtocolComm] = Field(default_factory=list)
     u_total: float = 0.0
+    # V — вид разрешения целевого ВРИ (6.5: 25b/25c); unknown без вычета
+    zone_use_state: str = ""
+    zone_use_deduction: float = 0.0
     area: QuickProtocolArea | None = None
     geometry: QuickProtocolGeometry | None = None
     g: float | None = None

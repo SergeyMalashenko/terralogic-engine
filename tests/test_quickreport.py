@@ -72,7 +72,7 @@ def guidance():
 
 
 def test_package_assets_load_and_keys_are_consistent(rules, guidance):
-    assert rules.methodology_version == "6.4"
+    assert rules.methodology_version == "6.5"
     assert rules.base_score == 100
     assert rules.group_cap == 40
     assert sum(rules.comm_weights.values()) == rules.comm_max == 10
@@ -267,7 +267,7 @@ def test_build_quick_context_from_report(rules, guidance):
         _base_context(), rules=rules, guidance=guidance, configuration=_CONFIG_OK
     )
 
-    assert quick.methodology_version == "6.4"
+    assert quick.methodology_version == "6.5"
     # водоохранная 100% (25) + прибрежная 40% (10) = 35; U = 10; G = 0 → 55
     assert quick.verdict.score == 55
     assert quick.verdict.status_key == "attention"
@@ -539,7 +539,7 @@ def test_protocol_and_service_report(rules, guidance):
 
     markdown = render_service_report(quick, today=date(2026, 10, 7))
     assert markdown.startswith("# Сервисный отчёт скоринга — 50:11:0020310:49\n")
-    assert "Методика 6.4 · sha256 активов:" in markdown
+    assert "Методика 6.5 · sha256 активов:" in markdown
     assert "**Оценка = max(0; 100 − 35 (ограничения) − 10 (U) − 0 (G)) = 55/100**" in markdown
     assert "правило 3" in markdown
     # протокольная таблица зон хранит сырые наименования представителей
@@ -1040,7 +1040,7 @@ def test_render_quickreport_structure(rules, guidance):
 
     assert markdown.startswith("# Экспресс-оценка земельного участка\n")
     assert (
-        "Отчёт от 07.10.2026 · Данные от 06.10.2026 · Методика оценки — версия 6.4"
+        "Отчёт от 07.10.2026 · Данные от 06.10.2026 · Методика оценки — версия 6.5"
     ) in markdown
     assert "**Кадастровый номер 50:11:0020310:49**" in markdown
     # балл + статус + отметка «предварительная» (U > 0) + причины + пояснение
@@ -1685,6 +1685,16 @@ def test_zone_card_conditional_only_housing_not_a_stop(rules, guidance):
     assert quick.verdict.status_key != "stop"
     assert quick.verdict.score is not None
 
+    # 6.5 (25b): целевой ВРИ только условно разрешённый — вычет V=12
+    # и пометка предварительности; 100 − 35 (водные) − 10 (U) − 12 (V) = 43
+    protocol = quick.protocol
+    assert protocol is not None
+    assert protocol.zone_use_state == "conditional_only"
+    assert protocol.zone_use_deduction == 12
+    assert quick.verdict.score == 43
+    assert quick.verdict.preliminary is True
+    assert any("условно разрешённый" in reason for reason in quick.verdict.reasons)
+
     markdown = render_quickreport(quick, today=date(2026, 10, 7))
     assert "условно разрешённый вид" in markdown
 
@@ -1718,6 +1728,126 @@ def test_zone_card_aux_only_housing_annotated(rules, guidance):
 
     markdown = render_quickreport(quick, today=date(2026, 10, 7))
     assert "вспомогательный вид" in markdown
+
+
+def test_zone_use_aux_only_deduction_25c(rules, guidance):
+    """6.5 (25c): целевой ВРИ только во вспомогательных — вычет V=35;
+    100 − 10 (U) − 35 (V) = 55, причина и предварительная на месте."""
+    base = _base_context()
+    base.parcel.permitted_use = "Садоводство"
+    base.urban_planning.pzz_zone_cards = [
+        PzzZoneCardReportContext(
+            feature_id="zc-1",
+            zone_code="Ж-2",
+            zone_name="Зона застройки ИЖС",
+            usages_main=[PermittedUseReportContext(code="4.2", name="Торговля")],
+            usages_aux=[
+                PermittedUseReportContext(code="13.2", name="Ведение садоводства"),
+            ],
+        )
+    ]
+    quick = build_quick_context_from_report(
+        base, rules=rules, guidance=guidance, configuration=_CONFIG_OK
+    )
+
+    protocol = quick.protocol
+    assert protocol is not None
+    assert protocol.zone_use_state == "aux_only"
+    assert protocol.zone_use_deduction == 35
+    assert quick.verdict.score == 20
+    assert quick.verdict.preliminary is True
+    assert any("вспомогательных" in reason for reason in quick.verdict.reasons)
+
+
+def test_zone_use_main_no_deduction(rules, guidance):
+    """6.5: целевой ВРИ в основных видах — состояние main, вычета нет."""
+    base = _base_context()
+    base.urban_planning.pzz_zone_cards = [
+        PzzZoneCardReportContext(
+            feature_id="zc-1",
+            zone_code="Ж-2",
+            zone_name="Зона застройки ИЖС",
+            usages_main=[
+                PermittedUseReportContext(
+                    code="2.1", name="Для индивидуального жилищного строительства"
+                ),
+            ],
+            usages_conditional=[
+                PermittedUseReportContext(code="4.2", name="Торговля"),
+            ],
+        )
+    ]
+    quick = build_quick_context_from_report(
+        base, rules=rules, guidance=guidance, configuration=_CONFIG_OK
+    )
+
+    protocol = quick.protocol
+    assert protocol is not None
+    assert protocol.zone_use_state == "main"
+    assert protocol.zone_use_deduction == 0
+    assert quick.verdict.score == 55
+
+
+def test_zone_use_unknown_and_mixed_kinds_no_deduction(rules):
+    """6.5: вид неизвестен (таблица документа) или смешан с неизвестным —
+    вычета нет: штрафовать за недоказанное «только условный» нельзя."""
+    from terralogic_engine.quickreport.context import _zone_use_v
+    from terralogic_engine.quickreport.models import (
+        QuickZoneRegulations,
+        QuickZoneUse,
+    )
+
+    regulations = QuickZoneRegulations(
+        zone_code="Ж-2",
+        housing_uses=[
+            QuickZoneUse(code="2.1", name="ИЖС", kind=None),
+        ],
+    )
+    v, state, reason, flag = _zone_use_v(regulations, ["2.1"], rules)
+    assert (v, state, reason, flag) == (0.0, "unknown", None, None)
+
+    regulations = QuickZoneRegulations(
+        zone_code="Ж-2",
+        housing_uses=[
+            QuickZoneUse(code="2.1", name="ИЖС", kind="conditional"),
+            QuickZoneUse(code="2.1", name="ИЖС", kind=None),
+        ],
+    )
+    v, state, _, _ = _zone_use_v(regulations, ["2.1"], rules)
+    assert (v, state) == (0.0, "mixed")
+
+
+def test_compute_verdict_subtracts_v(rules):
+    """V входит в формулу: базовый балл снижается на величину вычета."""
+    verdict = compute_verdict(
+        rules,
+        [],
+        u=10,
+        a=None,
+        c=0,
+        stop_reasons=[],
+        suspend_reasons=[],
+        preliminary_flags=[],
+        v=12,
+        zone_use_reason="причина вида ВРИ",
+    )
+    assert verdict.score == 78
+    assert verdict.v == 12
+    assert verdict.reasons[0] == "причина вида ВРИ"
+
+    stopped = compute_verdict(
+        rules,
+        [],
+        u=10,
+        a=None,
+        c=0,
+        stop_reasons=["стоп"],
+        suspend_reasons=[],
+        preliminary_flags=[],
+        v=12,
+    )
+    assert stopped.score is None
+    assert stopped.v == 12
 
 
 def test_zone_card_kind_dedupe_prefers_main(rules, guidance):
@@ -1878,7 +2008,7 @@ async def test_prepare_quickreport_persists_markdown(tmp_path) -> None:
     assert result.case_id == "case-quickreport"
     assert result.collection_run_id == receipt.run_id
     assert result.analysis_id == analysis.id
-    assert result.methodology_version == "6.4"
+    assert result.methodology_version == "6.5"
     assert result.markdown.startswith("# Экспресс-оценка земельного участка\n")
     assert "52:26:0040002:3823" in result.markdown
     persisted = store.get_latest_generated_report("case-quickreport", receipt.run_id)

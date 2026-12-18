@@ -1197,6 +1197,63 @@ def _has_target_use(regulations: QuickZoneRegulations) -> bool:
     return False
 
 
+def _zone_use_v(
+    regulations: QuickZoneRegulations | None,
+    prefixes: list[str],
+    rules: ScoringRules,
+) -> tuple[float, str, str | None, str | None]:
+    """V по 25b/25c (6.5): вид разрешения целевого ВРИ зоны.
+
+    (вычет, состояние, причина вердикта, флаг предварительности).
+    Вид известен только по карточке зоны РГИС; неизвестный вид и
+    основной вид разрешения вычета не дают. Приоритет состояний:
+    main > conditional > aux — «только условный»/«только вспомогательный»
+    означают отсутствие целевого ВРИ в более сильных секциях.
+    """
+    if regulations is None:
+        return 0.0, "unknown", None, None
+    kinds: set[str] = set()
+    matched = False
+    for prefix in prefixes:
+        for use in regulations.housing_uses:
+            code = (use.code or "").lstrip().rstrip("*")
+            if "." in prefix:
+                hit = code == prefix
+            else:
+                hit = code == prefix or code.startswith(f"{prefix}.")
+            if hit:
+                matched = True
+                kinds.add(use.kind or "unknown")
+    if not matched:
+        return 0.0, "unknown", None, None
+    known = kinds - {"unknown"}
+    if not known:
+        return 0.0, "unknown", None, None
+    if "unknown" in kinds:
+        # известный вид соседствует с неизвестным: «только условный»/
+        # «только вспомогательный» недоказуемы, вычета нет
+        return 0.0, "mixed", None, None
+    if "main" in kinds:
+        return 0.0, "main", None, None
+    if "conditional" in kinds:
+        text = rules.texts.get("zone_use_conditional_only") or None
+        return (
+            rules.zone_use_conditional_only_deduction,
+            "conditional_only",
+            text,
+            text,
+        )
+    if "aux" in kinds:
+        text = rules.texts.get("zone_use_aux_only") or None
+        return (
+            rules.zone_use_aux_only_deduction,
+            "aux_only",
+            text,
+            text,
+        )
+    return 0.0, "unknown", None, None
+
+
 def _goal_target_item(regulations: QuickZoneRegulations) -> QuickZoneUse | None:
     """Лучший целевой ВРИ зоны по приоритету _TARGET_USE_CODES.
 
@@ -1421,6 +1478,7 @@ def _protocol(
     regulations: QuickZoneRegulations | None,
     target_prefix: str | None,
     verdict_result: VerdictResult,
+    zone_use_state: str = "",
 ) -> QuickProtocol:
     """Сводит внутренние структуры расчёта в протокол сервисного отчёта."""
     restrictions_total = sum(group.deduction for group in verdict_result.groups)
@@ -1428,14 +1486,19 @@ def _protocol(
     raw_score = None
     if verdict_result.score is not None:
         raw_score = round(
-            rules.base_score - restrictions_total - verdict_result.u - (g or 0.0)
+            rules.base_score
+            - restrictions_total
+            - verdict_result.u
+            - (g or 0.0)
+            - verdict_result.v
         )
     found_items = {factor.catalog_item for factor in scored if factor.catalog_item}
     return QuickProtocol(
         methodology_sha256=methodology_sha256(),
         formula=(
             "Оценка = max(0; base − Σ вычетов групп (потолок "
-            f"{rules.group_cap:g}) − U − G), G = max(A; C)"
+            f"{rules.group_cap:g}) − U − G − V), G = max(A; C), "
+            "V — вид разрешения целевого ВРИ"
         ),
         base_score=rules.base_score,
         factors=[
@@ -1489,6 +1552,8 @@ def _protocol(
             for key, weight in rules.comm_weights.items()
         ],
         u_total=verdict_result.u,
+        zone_use_state=zone_use_state,
+        zone_use_deduction=verdict_result.v,
         area=area_info,
         geometry=(
             QuickProtocolGeometry(
@@ -1787,6 +1852,11 @@ def build_quick_context_from_report(
         flag = rules.texts.get("vri_change_preliminary", "")
         if flag:
             preliminary_flags.append(flag)
+    zone_use_v, zone_use_state, zone_use_reason, zone_use_flag = _zone_use_v(
+        regulations, prefixes, rules
+    )
+    if zone_use_flag:
+        preliminary_flags.append(zone_use_flag)
     verdict_result = compute_verdict(
         rules,
         scored,
@@ -1797,6 +1867,8 @@ def build_quick_context_from_report(
         suspend_reasons=suspend_reasons,
         preliminary_flags=preliminary_flags,
         vri_change_reason=vri_change_note or None,
+        v=zone_use_v,
+        zone_use_reason=zone_use_reason,
     )
     warnings.extend(verdict_result.notes)
     protocol = _protocol(
@@ -1815,6 +1887,7 @@ def build_quick_context_from_report(
         regulations=regulations,
         target_prefix=", ".join(prefixes) if prefixes else None,
         verdict_result=verdict_result,
+        zone_use_state=zone_use_state,
     )
     missing = _missing_items(
         rules=rules,

@@ -186,6 +186,9 @@ class ScoringRules:
     comm_weights: dict[str, float]
     comm_max: float
     area_equal_deduction: float
+    # V — вид разрешения целевого ВРИ (6.5): 25b/25c, экспертные веса
+    zone_use_conditional_only_deduction: float
+    zone_use_aux_only_deduction: float
     config_test_m: float
     config_control_m: float
     config_tight_deduction: float
@@ -261,6 +264,7 @@ def load_scoring_rules(path: Path | None = None) -> ScoringRules:
         communications = raw["communications"]
         area = raw["area"]
         configuration = raw["configuration"]
+        zone_use = raw.get("zone_use") or {}
         groups: list[GroupRule] = []
         for raw_group in raw["groups"]:
             factors: list[FactorRule] = []
@@ -317,6 +321,12 @@ def load_scoring_rules(path: Path | None = None) -> ScoringRules:
             },
             comm_max=float(communications["max"]),
             area_equal_deduction=float(area["equal_deduction"]),
+            zone_use_conditional_only_deduction=float(
+                zone_use.get("conditional_only_deduction", 12)
+            ),
+            zone_use_aux_only_deduction=float(
+                zone_use.get("aux_only_deduction", 35)
+            ),
             config_test_m=float(configuration["test_square_m"]),
             config_control_m=float(configuration["control_square_m"]),
             config_tight_deduction=float(configuration["tight_deduction"]),
@@ -516,6 +526,7 @@ class VerdictResult:
     groups: tuple[GroupDeduction, ...]
     notes: tuple[str, ...]  # внутренний протокол → warnings отчёта
     q_total: float = 0.0  # сумма компонентов q (неопределённость режима, 6.2 §12)
+    v: float = 0.0  # вычет вида разрешения целевого ВРИ (6.5: 25b/25c)
 
 
 def compute_verdict(
@@ -529,6 +540,8 @@ def compute_verdict(
     suspend_reasons: list[str],
     preliminary_flags: list[str],
     vri_change_reason: str | None = None,
+    v: float = 0.0,
+    zone_use_reason: str | None = None,
 ) -> VerdictResult:
     """Балл и статус по методике 6.2.
 
@@ -615,6 +628,7 @@ def compute_verdict(
             groups=groups,
             notes=tuple(notes),
             q_total=q_total,
+            v=v,
         )
     if suspend_reasons:
         return VerdictResult(
@@ -631,9 +645,10 @@ def compute_verdict(
             groups=groups,
             notes=tuple(notes),
             q_total=q_total,
+            v=v,
         )
 
-    score = round(rules.base_score - restrictions_total - u - (g or 0.0))
+    score = round(rules.base_score - restrictions_total - u - (g or 0.0) - v)
     score = max(rules.score_min, min(rules.score_max, score))
 
     reasons: list[str] = []
@@ -641,6 +656,8 @@ def compute_verdict(
         # Условие применимости оценки (смена ВРИ) — первая причина, не уходит
         # за срез [:3].
         reasons.append(vri_change_reason)
+    if zone_use_reason:
+        reasons.append(zone_use_reason)
     for group in sorted(groups, key=lambda item: -item.deduction):
         if group.deduction <= 0:
             continue
@@ -697,6 +714,7 @@ def compute_verdict(
         groups=groups,
         notes=tuple(notes),
         q_total=q_total,
+        v=v,
     )
 
 
