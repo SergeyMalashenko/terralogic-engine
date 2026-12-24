@@ -1194,6 +1194,12 @@ def _target_use_item(
 # автостоянки (2.7.*) цели не совместимы, хотя входят в жилищную группу 2.
 _TARGET_USE_CODES = ("2.1", "2.2", "2.3", "13.2", "1.5")
 
+# Гард отступа (аудит 2026-12-24): при сбое колонки таблицы ПЗЗ в margin
+# попадает предельная площадь («30 000 ()»); отступ жилого участка
+# больше 20 м неправдоподобен — принимается типовой 3 м с предупреждением.
+_MAX_PLAUSIBLE_MARGIN_M = 20.0
+_DEFAULT_MARGIN_M = 3.0
+
 
 def _has_target_use(regulations: QuickZoneRegulations) -> bool:
     """Есть ли в регламенте зоны ВРИ, совместимый с целью «жилой дом»."""
@@ -1783,6 +1789,20 @@ def build_quick_context_from_report(
             f"зона {regulations.zone_code} не найдена в документе ПЗЗ "
             f"№ {regulations.doc_number or '—'}; использованы данные карточки РГИС"
         )
+    if (
+        regulations is not None
+        and regulations.source == "rgis_card"
+        and regulations.zone_code.upper().startswith("Ж")
+        and not regulations.housing_uses
+    ):
+        # аудит 2026-12-24: жилой код зоны, но карточка без жилищных видов —
+        # противоречие в данных источника (напр. «Специализированная зона»)
+        warnings.append(
+            f"зона {regulations.zone_code} имеет жилой код, но перечень "
+            "карточки РГИС не содержит жилищных видов использования — "
+            "противоречие в данных источника; рекомендуется проверка по "
+            "документу ПЗЗ"
+        )
 
     scored, unmatched, conservative, classify_notes = _classify_zones(
         base, rules, guidance, catalog
@@ -1884,6 +1904,12 @@ def build_quick_context_from_report(
     )
     if zone_use_flag:
         preliminary_flags.append(zone_use_flag)
+    if stop_reasons and regulations is not None and regulations.source == "rgis_card":
+        # аудит 2026-12-24: стоп по карточке — помечаем доказательную базу
+        stop_reasons.append(
+            "Основание вывода: официальная карточка зоны РГИС; первичный "
+            "документ ПЗЗ не получен — рекомендуется его проверка."
+        )
     verdict_result = compute_verdict(
         rules,
         scored,
@@ -2023,6 +2049,15 @@ def _configuration_from_store(
     if margin is None:
         warnings.append("конфигурация: нет применимых отступов из регламента ПЗЗ")
         return None
+    if margin > _MAX_PLAUSIBLE_MARGIN_M:
+        # сбой колонки таблицы ПЗЗ (area_max уехал в margin: «30 000 ()»);
+        # километровый отступ для жилого участка абсурден — типовой 3 м
+        warnings.append(
+            f"конфигурация: отступ {margin:g} м из регламента неправдоподобен "
+            f"(вероятно, сбой колонки таблицы ПЗЗ); принят типовой "
+            f"{_DEFAULT_MARGIN_M:g} м"
+        )
+        margin = _DEFAULT_MARGIN_M
     receipts = store.list_collection_receipts(base.case_id)
     receipt = next(
         (item for item in receipts if item.run_id == base.collection_run_id), None

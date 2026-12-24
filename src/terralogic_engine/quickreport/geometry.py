@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import shapely
@@ -347,11 +347,76 @@ def evaluate_configuration(
     Пятно ищется в свободной области; в протокол добавляются её площадь,
     доля от участка и число связных «карманов».
 
+    Методика 6.6 (аудит 2026-12-24): при переданных blocking итоговый C =
+    min(C с вычетом зон; C по области «участок − отступы» без вычета).
+    Зона-блокер уже штрафует вычетом своей группы — двойной штраф за один
+    факт снимается, C отвечает только за форму и размеры самого участка.
+    Метрики свободной области и её геометрия остаются от прогона с
+    вычетом (карта «область допустимого размещения» не меняется).
+
     footprint_candidates — пятна (width, depth) для оценки «какой дом
     влезает»: в протокол уходит наибольшее разместившееся (по площади).
     Перед сеточным поиском — быстрый отсев по радиусу максимального
     вписанного круга (polylabel).
     """
+    outcome = _evaluate_configuration_impl(
+        parcel_geometry,
+        margin_m,
+        source_crs=source_crs,
+        metric_crs=metric_crs,
+        test_m=test_m,
+        control_m=control_m,
+        grid_step_m=grid_step_m,
+        fine_grid_step_m=fine_grid_step_m,
+        tight_c=tight_c,
+        no_fit_c=no_fit_c,
+        blocking=blocking,
+        footprint_candidates=footprint_candidates,
+    )
+    if outcome is None or not blocking:
+        return outcome
+    margins_outcome = _evaluate_configuration_impl(
+        parcel_geometry,
+        margin_m,
+        source_crs=source_crs,
+        metric_crs=metric_crs,
+        test_m=test_m,
+        control_m=control_m,
+        grid_step_m=grid_step_m,
+        fine_grid_step_m=fine_grid_step_m,
+        tight_c=tight_c,
+        no_fit_c=no_fit_c,
+        blocking=None,
+        footprint_candidates=None,
+    )
+    if margins_outcome is None or margins_outcome.c >= outcome.c:
+        return outcome
+    return replace(
+        outcome,
+        c=margins_outcome.c,
+        detail=(
+            f"{outcome.detail}; C снижён с {outcome.c} до "
+            f"{margins_outcome.c}: штраф блокирующих зон — вычетами групп (6.6)"
+        ),
+    )
+
+
+def _evaluate_configuration_impl(
+    parcel_geometry: dict[str, Any],
+    margin_m: float,
+    *,
+    source_crs: str = "EPSG:4326",
+    metric_crs: str,
+    test_m: float,
+    control_m: float,
+    grid_step_m: float,
+    fine_grid_step_m: float,
+    tight_c: int,
+    no_fit_c: int,
+    blocking: Sequence[dict[str, Any]] | None = None,
+    footprint_candidates: Sequence[tuple[float, float]] | None = None,
+) -> ConfigurationOutcome | None:
+    """Реализация теста C; выбор min(C) по 6.6 — в обёртке выше."""
     try:
         polygon = shape(parcel_geometry)
     except Exception:  # noqa: BLE001 — битый GeoJSON

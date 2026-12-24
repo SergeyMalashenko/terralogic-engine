@@ -72,7 +72,7 @@ def guidance():
 
 
 def test_package_assets_load_and_keys_are_consistent(rules, guidance):
-    assert rules.methodology_version == "6.5"
+    assert rules.methodology_version == "6.6"
     assert rules.base_score == 100
     assert rules.group_cap == 40
     assert sum(rules.comm_weights.values()) == rules.comm_max == 10
@@ -267,7 +267,7 @@ def test_build_quick_context_from_report(rules, guidance):
         _base_context(), rules=rules, guidance=guidance, configuration=_CONFIG_OK
     )
 
-    assert quick.methodology_version == "6.5"
+    assert quick.methodology_version == "6.6"
     # водоохранная 100% (25) + прибрежная 40% (10) = 35; U = 10; G = 0 → 55
     assert quick.verdict.score == 55
     assert quick.verdict.status_key == "attention"
@@ -539,7 +539,7 @@ def test_protocol_and_service_report(rules, guidance):
 
     markdown = render_service_report(quick, today=date(2026, 10, 7))
     assert markdown.startswith("# Сервисный отчёт скоринга — 50:11:0020310:49\n")
-    assert "Методика 6.5 · sha256 активов:" in markdown
+    assert "Методика 6.6 · sha256 активов:" in markdown
     assert "**Оценка = max(0; 100 − 35 (ограничения) − 10 (U) − 0 (G)) = 55/100**" in markdown
     assert "правило 3" in markdown
     # протокольная таблица зон хранит сырые наименования представителей
@@ -771,11 +771,13 @@ def test_configuration_blocking_zone_splits_into_pockets():
 
 
 def test_configuration_blocking_zone_can_block_placement():
-    """16×16 с отступом 3 м: без зон — впритык (вариант выше); запрет на левую
-    половину — свободная полоса 5×10, пятно 10×10 не размещается."""
+    """16×16 с отступом 3 м: запрет на левую половину — свободная полоса
+    5×10. 6.6: C = min(C с вычетом = 10; C только с отступами = 5) = 5 —
+    штраф зоны остаётся вычетом группы, двойного штрафа нет."""
     half = _polygon([(-5, -5), (8, -5), (8, 25), (-5, 25)])
     outcome = _eval_config_blocking(_square(16), 3, [half])
-    assert outcome.c == 10
+    assert outcome.c == 5
+    assert "C снижён с 10 до 5" in outcome.detail
     assert outcome.buildable_area_m2 == pytest.approx(50.0)
     assert outcome.buildable_share == pytest.approx(50.0 / 256.0)
 
@@ -790,10 +792,12 @@ def test_configuration_blocking_outside_parcel_keeps_area():
 
 
 def test_configuration_blocking_covering_everything_gives_no_fit():
-    """Зона над всем участком: свободная область пуста."""
+    """Зона над всем участком: свободная область пуста; 6.6: C=0
+    (штраф зоны — вычетом группы), метрики области по-прежнему нули."""
     cover = _polygon([(-5, -5), (105, -5), (105, 105), (-5, 105)])
     outcome = _eval_config_blocking(_square(100), 3, [cover])
-    assert outcome.c == 10
+    assert outcome.c == 0
+    assert "C снижён с 10 до 0" in outcome.detail
     assert outcome.buildable_parts == 0
     assert outcome.buildable_area_m2 == pytest.approx(0.0)
 
@@ -929,7 +933,9 @@ def test_configuration_uses_goal_item_margin_when_use_row_empty(rules):
 
 def test_configuration_subtracts_blocking_zones(rules):
     """6.4: водоохранная зона над всем участком вычитается из области
-    размещения — без неё 100×100 с отступом 3 м даёт C=0, с ней C=10."""
+    размещения (метрики и геометрия области — нули). 6.6: C = min
+    (C с вычетом = 10; C только с отступами = 0) = 0 — двойной штраф
+    зоны снят, её вычет остаётся в группе водных."""
     from types import SimpleNamespace
 
     from terralogic_engine.domain.models import GeoFeature
@@ -983,7 +989,8 @@ def test_configuration_subtracts_blocking_zones(rules):
         store, base, rules, regulations, warnings, load_zouit_catalog()
     )
     assert outcome is not None
-    assert outcome.c == 10
+    assert outcome.c == 0
+    assert "C снижён с 10 до 0" in outcome.detail
     assert outcome.buildable_parts == 0
     assert outcome.buildable_area_m2 == pytest.approx(0.0)
 
@@ -1040,7 +1047,7 @@ def test_render_quickreport_structure(rules, guidance):
 
     assert markdown.startswith("# Экспресс-оценка земельного участка\n")
     assert (
-        "Отчёт от 07.10.2026 · Данные от 06.10.2026 · Методика оценки — версия 6.5"
+        "Отчёт от 07.10.2026 · Данные от 06.10.2026 · Методика оценки — версия 6.6"
     ) in markdown
     assert "**Кадастровый номер 50:11:0020310:49**" in markdown
     # балл + статус + отметка «предварительная» (U > 0) + причины + пояснение
@@ -2008,7 +2015,7 @@ async def test_prepare_quickreport_persists_markdown(tmp_path) -> None:
     assert result.case_id == "case-quickreport"
     assert result.collection_run_id == receipt.run_id
     assert result.analysis_id == analysis.id
-    assert result.methodology_version == "6.5"
+    assert result.methodology_version == "6.6"
     assert result.markdown.startswith("# Экспресс-оценка земельного участка\n")
     assert "52:26:0040002:3823" in result.markdown
     persisted = store.get_latest_generated_report("case-quickreport", receipt.run_id)
@@ -2230,3 +2237,94 @@ def test_configuration_exports_buildable_geometry():
     assert outcome.buildable_geometry is not None
     exported = _to_shape(outcome.buildable_geometry)
     assert exported.area == pytest.approx(34 * 14)
+
+
+def test_configuration_implausible_margin_falls_back_to_default(rules):
+    """Аудит 2026-12-24: сбой колонки ПЗЗ «30 000 ()» в margin — принимается
+    типовой отступ 3 м с предупреждением, а не пустая область (C=10)."""
+    from types import SimpleNamespace
+
+    from terralogic_engine.quickreport.context import _configuration_from_store
+    from terralogic_engine.quickreport.models import (
+        QuickZoneRegulations,
+        QuickZoneUse,
+    )
+
+    base = _base_context()  # permitted_use «ИЖС» → префикс 2.1
+    regulations = QuickZoneRegulations(
+        zone_code="Ж-2",
+        housing_uses=[
+            QuickZoneUse(
+                code="2.1*",
+                name="Для индивидуального жилищного строительства",
+                margin="30 000 ()",
+                area_min="500",
+            ),
+        ],
+    )
+    store = SimpleNamespace(
+        list_collection_receipts=lambda case_id: [
+            SimpleNamespace(run_id=base.collection_run_id, aoi_id="aoi-1")
+        ],
+        get_area_of_interest=lambda case_id, aoi_id: SimpleNamespace(
+            parcel_geometry=_square(100),
+            source_crs="EPSG:32637",
+            metric_crs="EPSG:32637",
+        ),
+    )
+    warnings: list[str] = []
+
+    outcome = _configuration_from_store(store, base, rules, regulations, warnings)
+
+    assert outcome is not None
+    assert outcome.c == 0  # с отступом 3 м, а не «область пуста» от 30 км
+    assert "отступ 3 м" in outcome.detail
+    assert any("неправдоподобен" in warning for warning in warnings)
+
+
+def test_stop_by_card_notes_evidence_base(rules, guidance):
+    """Стоп по карточке РГИС: в причины добавляется пометка о доказательной
+    базе (первичный документ ПЗЗ не получен)."""
+    base = _zone_only(
+        _base_context(), "П(НП)", "Производственная зона (в границах н.п.)"
+    )
+    base.urban_planning.pzz_zone_cards = [
+        PzzZoneCardReportContext(
+            feature_id="zc-1",
+            zone_code="П(НП)",
+            zone_name="Производственная зона (в границах н.п.)",
+            usages_main=[PermittedUseReportContext(code="4.2", name="Торговля")],
+        )
+    ]
+    quick = build_quick_context_from_report(
+        base, rules=rules, guidance=guidance, configuration=_CONFIG_OK
+    )
+
+    assert quick.verdict.status_key == "stop"
+    assert any(
+        "карточка зоны РГИС" in reason and "ПЗЗ не получен" in reason
+        for reason in quick.verdict.reasons
+    )
+
+
+def test_housing_zone_card_without_housing_uses_flagged(rules, guidance):
+    """Жилой код зоны + карточка без жилищных видов → предупреждение о
+    противоречии источника (кейс Ж-2.1 из аудита)."""
+    base = _zone_only(_base_context(), "Ж-2.1", "Специализированная зона")
+    base.urban_planning.pzz_zone_cards = [
+        PzzZoneCardReportContext(
+            feature_id="zc-1",
+            zone_code="Ж-2.1",
+            zone_name="Специализированная зона",
+            usages_main=[PermittedUseReportContext(code="4.2", name="Торговля")],
+            usages_aux=[PermittedUseReportContext(code="4.6", name="Общепит")],
+        )
+    ]
+    quick = build_quick_context_from_report(
+        base, rules=rules, guidance=guidance, configuration=_CONFIG_OK
+    )
+
+    assert any(
+        "жилой код" in warning and "противоречие" in warning
+        for warning in quick.warnings
+    )
